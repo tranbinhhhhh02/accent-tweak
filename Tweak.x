@@ -27,6 +27,7 @@ static NSString *const kKbTopKey   = @"AccentColorAll_KbTopMode";
 static NSString *const kKeepAliveKey = @"AccentColorAll_KeepAlive";
 static NSString *const kClipKey      = @"AccentColorAll_Clipboard";      // Kayoko
 static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";        // CopyLog
+static NSString *const kClipOverKey  = @"AccentColorAll_ClipOverKeyboard"; // bang de len ban phim
 static NSString *const kClipAutoKey  = @"AccentColorAll_ClipAutoPaste";
 static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
@@ -86,6 +87,8 @@ static BOOL        gKbTopOn;
 static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
 static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
 static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
+static BOOL        gClipOver;                               // YES = bang de len ban phim, NO = nam tren ban phim
+static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
 static __thread BOOL gTintBypass;
 
 @interface CALayer (AACPrivate)
@@ -244,6 +247,8 @@ static void RefreshCache(void) {
     gKbTopOn = [d boolForKey:kKbTopKey];
     gClipOn = [d boolForKey:kClipKey];
     gCopyLogOn = [d boolForKey:kCopyLogKey];
+    if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }   // chi 1 trong 2
+    gClipOver = [d boolForKey:kClipOverKey];
     gClipAutoPaste = [d boolForKey:kClipAutoKey];
     gClipSaveImg = [d boolForKey:kClipImgKey];
     gBgDeclare = [d boolForKey:kBgDeclareKey];
@@ -496,6 +501,11 @@ static BOOL KbName(NSString *cn) {
 
 static BOOL ViewInKeyboard(UIView *v) {
     if (!v) return NO;
+    if (gOwnUI > 0) {
+        UIView *p = v;
+        for (int i = 0; i < 20 && p; i++, p = p.superview)
+            if (objc_getAssociatedObject(p, kNoTouch)) return NO;
+    }
     UIWindow *w = v.window;
     if (w && KbName(NSStringFromClass(w.class))) return YES;
     for (int i = 0; i < 10 && v; i++, v = v.superview)
@@ -506,6 +516,7 @@ static BOOL ViewInKeyboard(UIView *v) {
 static BOOL IsKeyboardLayer(CALayer *l) {
     BOOL checked = NO;
     for (int i = 0; i < 10 && l; i++, l = l.superlayer) {
+        if (gOwnUI > 0 && objc_getAssociatedObject(l, kNoTouch)) return NO;
         if (KbName(NSStringFromClass(l.class))) return YES;
         id d = l.delegate;
         if (d) {
@@ -1815,14 +1826,14 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 1) return 7;
+    if (s == 1) return 8;
     if (s == 2) return 4;
     return PeekCrash().length ? 3 : 2;
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? @"Hành vi" : (s == 1 ? @"Bàn phím" : @"Màu nhấn"); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 2) return @"Ẩn thanh Home dùng cơ chế tự ẩn của iOS: thanh mờ dần sau vài giây không chạm và hiện lại khi chạm vào cạnh dưới.";
-    return s == 1 ? @"Thanh phím tắt: hàng nút cạnh phím địa cầu. Nút mờ = chưa có thao tác (vd. chưa gõ gì thì Hoàn tác mờ); B/I/U đổi sang màu nhấn khi đoạn đang chọn có định dạng đó.\nChế độ TrollPad chuyển các phím tắt sang phải hàng gợi ý (cần bật hàng gợi ý).\nKayoko (biểu tượng nét viền) và CopyLog (biểu tượng tô đặc) nằm ở góc phải dock bàn phím, cùng hàng và cùng cỡ với quả địa cầu; bảng mở ra đè lên bàn phím. Chạm một mục để dán, giữ để xem thêm thao tác; Kayoko còn vuốt trái để Yêu thích/Xoá, vuốt phải để Sao chép. Hai bảng dùng chung lịch sử sao chép, lưu riêng trong từng ứng dụng." : nil;
+    if (s == 2) return nil;
+    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu. Tắt \"Bảng đè lên bàn phím\" nếu muốn bảng nằm ngay trên bàn phím." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -1838,24 +1849,23 @@ static BOOL HostDeclaresAudioRaw(void) {
         if (ip.row == 0) {
             kc.textLabel.text = @"Chạy nền (Keep-Alive)";
             if (HostDeclaresAudioRaw())
-                kc.detailTextLabel.text = @"Duy trì phiên âm thanh khi ứng dụng chạy nền hoặc khóa màn hình. Ứng dụng này đã khai báo chế độ nền âm thanh.";
+                kc.detailTextLabel.text = @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.";
             else if (gBgDeclare)
-                kc.detailTextLabel.text = @"Duy trì phiên âm thanh khi chạy nền. Đang dùng \"Khai báo chạy nền\" bên dưới thay cho việc sửa Info.plist. Lưu ý: iOS vẫn kiểm tra Info.plist gốc đã ký, nên nếu app vẫn bị tạm dừng sau vài giây thì cần thêm UIBackgroundModes = audio khi ký IPA.";
+                kc.detailTextLabel.text = @"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).";
             else
-                kc.detailTextLabel.text = @"Ứng dụng này chưa khai báo chế độ nền \"audio\" (UIBackgroundModes) trong Info.plist, nên iOS có thể tạm dừng ứng dụng sau vài giây. Bật \"Khai báo chạy nền\" bên dưới hoặc thêm UIBackgroundModes = audio khi ký/cài IPA (Sideloadly, ESign...).";
+                kc.detailTextLabel.text = @"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.";
         } else if (ip.row == 1) {
-            kc.textLabel.text = @"Khai báo chạy nền (không sửa Info.plist)";
-            kc.detailTextLabel.text = HostDeclaresAudioRaw()
-                ? @"Info.plist gốc đã có UIBackgroundModes = audio, không cần khai báo thêm."
-                : @"Tự bổ sung UIBackgroundModes = audio vào Info.plist trong bộ nhớ khi ứng dụng chạy — không cần sửa hay ký lại IPA.";
+            kc.textLabel.text = @"Khai báo chạy nền";
+            kc.detailTextLabel.text = HostDeclaresAudioRaw() ? @"Info.plist đã có sẵn chế độ nền."
+                                                             : @"Tự thêm chế độ nền, không cần sửa Info.plist.";
             key = kBgDeclareKey; act = @selector(bgDeclareChanged:);
         } else if (ip.row == 2) {
             kc.textLabel.text = @"Ẩn thanh trạng thái";
-            kc.detailTextLabel.text = @"Ẩn giờ, pin, sóng... ở đầu màn hình trong ứng dụng này.";
+            kc.detailTextLabel.text = @"Ẩn giờ, pin, sóng ở đầu màn hình.";
             key = kHideSBKey; act = @selector(hideSBChanged:);
         } else {
             kc.textLabel.text = @"Ẩn thanh Home";
-            kc.detailTextLabel.text = @"Thanh ngang ở cạnh dưới màn hình tự ẩn khi không chạm.";
+            kc.detailTextLabel.text = @"Thanh Home tự ẩn khi không chạm.";
             key = kHideHomeKey; act = @selector(hideHomeChanged:);
         }
         ksw.on = [d boolForKey:key];
@@ -1865,7 +1875,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     }
     if (ip.section == 1) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        if (ip.row == 6) {
+        if (ip.row == 7) {
             cell.textLabel.text = @"Xoá lịch sử bảng tạm…";
             cell.textLabel.textColor = UIColor.systemRedColor;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -1879,7 +1889,8 @@ static BOOL HostDeclaresAudioRaw(void) {
             case 1: cell.textLabel.text = @"Dạng TrollPad"; key = kKbTopKey; act = @selector(kbTopChanged:); break;
             case 2: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
             case 3: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
-            case 4: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
+            case 4: cell.textLabel.text = @"Bảng đè lên bàn phím"; key = kClipOverKey; act = @selector(clipOverChanged:); break;
+            case 5: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
             default: cell.textLabel.text = @"Lưu cả hình ảnh"; key = kClipImgKey; act = @selector(clipImgChanged:); break;
         }
         ks.on = [d boolForKey:key];
@@ -1911,7 +1922,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section == 1 && ip.row == 6) { [self confirmClipClear]; return; }
+    if (ip.section == 1 && ip.row == 7) { [self confirmClipClear]; return; }
     if (ip.section != 0) return;
     if (ip.row == 1) [self pickColor];
     else if (ip.row == 2) [self showCrash];
@@ -1953,19 +1964,30 @@ static BOOL HostDeclaresAudioRaw(void) {
     IPATweaksSetBackgroundKeepAliveEnabled(sw.isOn);
 }
 
-- (void)clipChanged:(UISwitch *)sw {
-    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kClipKey];
-    gClipOn = sw.isOn;
-    if (!gClipOn) ClipHide(NO, nil);
+// Kayoko va CopyLog loai tru nhau: bat cai nay -> tu tat cai kia
+- (void)setClip:(BOOL)kayoko on:(BOOL)on {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setBool:on forKey:(kayoko ? kClipKey : kCopyLogKey)];
+    if (kayoko) gClipOn = on; else gCopyLogOn = on;
+    if (on) {
+        [d setBool:NO forKey:(kayoko ? kCopyLogKey : kClipKey)];
+        if (kayoko) gCopyLogOn = NO; else gClipOn = NO;
+    }
+    ClipHide(NO, nil);
     KbBarRefreshAll();
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:2 inSection:1], [NSIndexPath indexPathForRow:3 inSection:1]]
+                          withRowAnimation:UITableViewRowAnimationNone];
 }
 
-- (void)copyLogChanged:(UISwitch *)sw {
-    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kCopyLogKey];
-    gCopyLogOn = sw.isOn;
-    if (!gCopyLogOn) ClipHide(NO, nil);
-    KbBarRefreshAll();
+- (void)clipChanged:(UISwitch *)sw { [self setClip:YES on:sw.isOn]; }
+
+- (void)clipOverChanged:(UISwitch *)sw {
+    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kClipOverKey];
+    gClipOver = sw.isOn;
+    ClipHide(NO, nil);
 }
+
+- (void)copyLogChanged:(UISwitch *)sw { [self setClip:NO on:sw.isOn]; }
 
 - (void)clipAutoChanged:(UISwitch *)sw {
     [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kClipAutoKey];
@@ -3196,14 +3218,17 @@ static void KbDockIconRender(AACDockIcon *ic, UIImage *globe, CGSize glyph) {
     UITraitCollection *tc = ic.traitCollection;
     BOOL dk = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
     UIImageSymbolConfiguration *cfg = (globe.isSymbolImage && globe.symbolConfiguration) ? globe.symbolConfiguration : nil;
-    NSInteger code = (dk ? 1 : 0) | (cfg ? 2 : 0) | ((NSInteger)lround(glyph.height * 4) << 2) | ((NSInteger)lround(glyph.width * 4) << 12);
+    BOOL acc = gMaster && gOn[AACIcon] && gColor[AACIcon];   // ban phim dang to mau nhan -> qua dia cau mau nhan
+    NSInteger code = (dk ? 1 : 0) | (cfg ? 2 : 0) | (acc ? 4 : 0) | ((NSInteger)lround(glyph.height * 4) << 3) |
+                     ((NSInteger)lround(glyph.width * 4) << 13) | ((NSInteger)gVersion << 23);
     if (ic.iv.image && ic.styleCode == code) return;
     ic.styleCode = code;
     if (!cfg) cfg = [UIImageSymbolConfiguration configurationWithPointSize:MAX(14.0, glyph.height * 0.85) weight:UIImageSymbolWeightRegular];
     UIImage *im = [UIImage systemImageNamed:ic.sym withConfiguration:cfg] ?: [UIImage systemImageNamed:ic.symAlt withConfiguration:cfg];
     if (!im) return;
     gTintBypass = YES;
-    UIImage *o = [[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] imageWithTintColor:KbStateColor(3, dk, tc)
+    UIColor *col = acc ? KbStateColor(2, dk, tc) : KbStateColor(3, dk, tc);
+    UIImage *o = [[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] imageWithTintColor:col
                                                                                      renderingMode:UIImageRenderingModeAlwaysOriginal];
     gTintBypass = NO;
     if (!o) return;
@@ -3217,6 +3242,7 @@ static void KbDockIconRender(AACDockIcon *ic, UIImage *globe, CGSize glyph) {
 static CGFloat KbClipPlace(UIView *dock) {
     AACDockIcon *ky = objc_getAssociatedObject(dock, kKbClipBtn);
     AACDockIcon *cl = objc_getAssociatedObject(dock, kKbLogBtn);
+    if (gClipOn && gCopyLogOn) gCopyLogOn = NO;   // khong cho 2 nut cung luc
     if (!gClipOn && ky) { [ky removeFromSuperview]; objc_setAssociatedObject(dock, kKbClipBtn, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ky = nil; }
     if (!gCopyLogOn && cl) { [cl removeFromSuperview]; objc_setAssociatedObject(dock, kKbLogBtn, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); cl = nil; }
     if (!gClipOn && !gCopyLogOn) return CGFLOAT_MAX;
@@ -4110,28 +4136,26 @@ static UIImage *AACGlyph(NSString *name, CGFloat pt, UIImageSymbolWeight w, UICo
     return o;
 }
 
-static UIButton *AACIconButton(NSString *name, CGFloat pt, UIImageSymbolWeight w, UIColor *c, NSString *label) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-    UIImage *im = AACGlyph(name, pt, w, c);
-    if (im) [b setImage:im forState:UIControlStateNormal];
-    b.accessibilityLabel = label;
-    return b;
-}
-
-// ---- Cua so bang: toan man hinh, nam TREN ban phim; chi nhan cham trong vung bang (ngoai vung -> xuyen xuong) ----
+// ---- Che do "nam tren ban phim": cua so rieng, chi nhan cham trong vung bang (ngoai vung -> xuyen xuong) ----
 @interface AACClipWindow : UIWindow
 @property (nonatomic, assign) CGRect panelRect;
 @end
 @implementation AACClipWindow
 - (BOOL)_canAffectStatusBarAppearance { return NO; }   // khong de bang doi trang thai thanh trang thai cua app
-- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e {
-    if (self.rootViewController.presentedViewController) return [super pointInside:p withEvent:e];
-    return CGRectContainsPoint(self.panelRect, p);
-}
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e { return CGRectContainsPoint(self.panelRect, p); }
 @end
 
-static AACClipWindow *gClipWin;
-static int gClipKind;                 // 1 = Kayoko, 2 = CopyLog
+@interface AACClipRootVC : UIViewController
+@end
+@implementation AACClipRootVC
+- (BOOL)prefersStatusBarHidden { return gHideSB; }
+- (void)viewDidLoad { [super viewDidLoad]; self.view.backgroundColor = UIColor.clearColor; }
+@end
+
+@class AACPanelVC;
+static AACPanelVC *gClipVC;            // bang dang mo
+static AACClipWindow *gClipWin;        // chi dung o che do nam tren ban phim
+static int gClipKind;                  // 1 = Kayoko, 2 = CopyLog
 static __weak UIResponder *gClipTarget;
 static __weak UIWindow *gClipTargetWin;
 
@@ -4159,41 +4183,67 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     ClipHide(YES, ^{ ClipPasteInto(snap); KbBarUpdateStatesSoon(); });
 }
 
-// ---- Lop chung cho 2 bang: nen kinh mo toi, truot len tu duoi, de len ban phim ----
+// ---- Lop chung cho 2 bang (mau theo he thong sang/toi nhu giao dien iOS) ----
 @interface AACPanelVC : UIViewController
 @property (nonatomic, strong) UIVisualEffectView *panel;
 @property (nonatomic, copy) NSArray *rows;
+@property (nonatomic, assign) BOOL floating;             // YES = nam tren ban phim (cach 2pt), NO = de len ban phim
+@property (nonatomic, assign) UIUserInterfaceStyle lastStyle;
+@property (nonatomic, strong) UIControl *menuDim;
+@property (nonatomic, strong) NSArray *menuBlocks;
 - (CGFloat)cornerRadiusValue;
 - (void)reload;
+- (void)refreshGlyphs;
 - (void)layoutContent:(CGSize)size;
+- (CGFloat)bottomInset;
 - (void)animateIn;
 - (void)animateOut:(void (^)(BOOL finished))done;
 - (void)onClose;
 - (void)addCloseSwipeTo:(UIView *)v;
-- (void)showActionsFor:(NSMutableDictionary *)it from:(UIView *)v;
+- (void)showMenu:(NSString *)title actions:(NSArray<NSDictionary *> *)acts;
+- (void)closeMenu;
+- (void)showActionsFor:(NSMutableDictionary *)it;
 - (NSArray *)filteredRows:(BOOL)favOnly;
 @end
 
 @implementation AACPanelVC
 
 - (BOOL)prefersStatusBarHidden { return gHideSB; }
-- (CGFloat)cornerRadiusValue { return 0; }
+- (CGFloat)cornerRadiusValue { return 28; }   // khop goc bo cua ban phim iOS moi
 - (void)reload {}
+- (void)refreshGlyphs {}
 - (void)layoutContent:(CGSize)size {}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.view.backgroundColor = UIColor.clearColor;
-    self.panel = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    self.panel = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial]];
     self.panel.clipsToBounds = YES;
-    CGFloat r = [self cornerRadiusValue];
-    if (r > 0) {
-        self.panel.layer.cornerRadius = r;
-        self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-        if (@available(iOS 13.0, *)) self.panel.layer.cornerCurve = kCACornerCurveContinuous;
+    self.panel.layer.cornerRadius = self.floating ? 20 : [self cornerRadiusValue];
+    self.panel.layer.cornerCurve = kCACornerCurveContinuous;
+    if (self.floating) {   // the noi kieu iOS: vien mo + bong nhe
+        self.view.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.view.layer.shadowOpacity = 0.18;
+        self.view.layer.shadowRadius = 18;
+        self.view.layer.shadowOffset = CGSizeMake(0, 4);
+        self.panel.layer.borderWidth = 0.5;
+        self.panel.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.25].CGColor;
     }
     [self.view addSubview:self.panel];
+}
+
+- (CGFloat)bottomInset { return self.floating ? 6 : MAX(self.view.safeAreaInsets.bottom, 8.0); }
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGSize s = self.view.bounds.size;
+    self.panel.frame = CGRectMake(0, 0, s.width, s.height);
+    if (self.floating)
+        self.view.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.view.bounds cornerRadius:20].CGPath;
+    UIUserInterfaceStyle st = self.traitCollection.userInterfaceStyle;
+    if (st != self.lastStyle) { self.lastStyle = st; [self refreshGlyphs]; [self reload]; }
+    [self layoutContent:s];
+    self.menuDim.frame = self.view.bounds;
 }
 
 - (void)addCloseSwipeTo:(UIView *)v {
@@ -4202,50 +4252,31 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     [v addGestureRecognizer:sw];
 }
 
-// Vung bang = vung ban phim (giu lai hang phim tat TrollPad o tren neu dang bat)
-- (CGRect)panelRect {
-    CGRect vb = self.view.bounds;
-    CGFloat H = vb.size.height, top = H * 0.55;
-    id<UICoordinateSpace> sp = self.view.window.windowScene.screen.coordinateSpace;
-    if (!CGRectIsEmpty(gKbEnd) && sp) {
-        CGRect kb = [self.view convertRect:gKbEnd fromCoordinateSpace:sp];
-        if (CGRectGetMinY(kb) > 60 && CGRectGetMinY(kb) < H - 40) top = CGRectGetMinY(kb);
-    }
-    if (gKbBarOn && gKbTopOn) {
-        for (UIView *P in [gTops allObjects]) {
-            UIView *L = objc_getAssociatedObject(P, kKbTopL);
-            if (!L || L.superview != P || L.hidden || P.hidden || !P.window) continue;
-            CGRect pr = [self.view convertRect:P.bounds fromCoordinateSpace:P];
-            CGFloat b = CGRectGetMaxY(pr);
-            if (b > top && b < top + 90) top = b;
-        }
-    }
-    top = MAX(top, H * 0.25);
-    return CGRectMake(0, top, vb.size.width, H - top);
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect r = [self panelRect];
-    self.panel.bounds = CGRectMake(0, 0, r.size.width, r.size.height);
-    self.panel.center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    if ([self.view.window isKindOfClass:AACClipWindow.class]) ((AACClipWindow *)self.view.window).panelRect = r;
-    [self layoutContent:r.size];
-}
-
 - (void)animateIn {
-    [self.view setNeedsLayout];
-    [self.view layoutIfNeeded];
-    self.panel.transform = CGAffineTransformMakeTranslation(0, self.panel.bounds.size.height);
-    [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.88 initialSpringVelocity:0.3 options:0 animations:^{
-        self.panel.transform = CGAffineTransformIdentity;
+    UIView *v = self.view;
+    if (self.floating) {
+        v.alpha = 0;
+        v.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.96, 0.96), CGAffineTransformMakeTranslation(0, 14));
+    } else {
+        v.transform = CGAffineTransformMakeTranslation(0, v.bounds.size.height);
+    }
+    [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        v.alpha = 1;
+        v.transform = CGAffineTransformIdentity;
     } completion:nil];
 }
 
 - (void)animateOut:(void (^)(BOOL finished))done {
-    CGFloat h = self.panel.bounds.size.height;
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
-        self.panel.transform = CGAffineTransformMakeTranslation(0, h);
+    UIView *v = self.view;
+    BOOL fl = self.floating;
+    CGFloat h = v.bounds.size.height;
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+        if (fl) {
+            v.alpha = 0;
+            v.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.96, 0.96), CGAffineTransformMakeTranslation(0, 14));
+        } else {
+            v.transform = CGAffineTransformMakeTranslation(0, h);
+        }
     } completion:done];
 }
 
@@ -4261,23 +4292,112 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     return r;
 }
 
-- (void)showActionsFor:(NSMutableDictionary *)it from:(UIView *)v {
+// Bang thao tac kieu action sheet cua iOS, ve NGAY TRONG bang (hop thoai he thong se bi ban phim che)
+// acts: @[ @{@"t": tieu de, @"d": @YES neu la thao tac xoa, @"b": block} ]
+- (void)showMenu:(NSString *)title actions:(NSArray<NSDictionary *> *)acts {
+    [self closeMenu];
+    CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height;
+    if (W < 10 || H < 10 || !acts.count) return;
+    UIControl *dim = [[UIControl alloc] initWithFrame:self.view.bounds];
+    dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.28];
+    [dim addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
+
+    CGFloat cw = MIN(W - 16, 420.0), x = (W - cw) / 2.0;
+    CGFloat bottom = [self bottomInset];
+    CGFloat titleH = title.length ? 34 : 0;
+    NSUInteger n = acts.count;
+    CGFloat rowH = 46;
+    CGFloat need = titleH + rowH * (CGFloat)n + 8 + rowH + bottom + 8;
+    if (need > H) rowH = MAX(32.0, (H - titleH - 8 - bottom - 8) / (CGFloat)(n + 1));
+    CGFloat px = 1.0 / MAX(1.0, self.traitCollection.displayScale);
+    UIColor *cardBg = UIColor.secondarySystemGroupedBackgroundColor;
+
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:@"Huỷ" forState:UIControlStateNormal];
+    cancel.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    cancel.backgroundColor = cardBg;
+    cancel.layer.cornerRadius = 13;
+    cancel.layer.cornerCurve = kCACornerCurveContinuous;
+    cancel.frame = CGRectMake(x, H - bottom - rowH, cw, rowH);
+    [cancel addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
+    [dim addSubview:cancel];
+
+    CGFloat cardH = titleH + rowH * (CGFloat)n;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, CGRectGetMinY(cancel.frame) - 8 - cardH, cw, cardH)];
+    card.backgroundColor = cardBg;
+    card.layer.cornerRadius = 13;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+    if (titleH > 0) {
+        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(14, 0, cw - 28, titleH)];
+        tl.text = title;
+        tl.font = [UIFont systemFontOfSize:13];
+        tl.textColor = UIColor.secondaryLabelColor;
+        tl.textAlignment = NSTextAlignmentCenter;
+        [card addSubview:tl];
+    }
+    NSMutableArray *blocks = [NSMutableArray new];
+    for (NSUInteger i = 0; i < n; i++) {
+        NSDictionary *a = acts[i];
+        CGFloat y = titleH + rowH * (CGFloat)i;
+        if (i > 0 || titleH > 0) {
+            UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(0, y, cw, px)];
+            sep.backgroundColor = UIColor.separatorColor;
+            [card addSubview:sep];
+        }
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:a[@"t"] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:17];
+        if ([a[@"d"] boolValue]) [b setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
+        b.frame = CGRectMake(0, y, cw, rowH);
+        b.tag = (NSInteger)i;
+        [b addTarget:self action:@selector(menuTap:) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+        id blk = a[@"b"];
+        [blocks addObject:blk ?: (id)NSNull.null];
+    }
+    [dim addSubview:card];
+    self.menuBlocks = blocks;
+    self.menuDim = dim;
+    [self.view addSubview:dim];
+
+    dim.alpha = 0;
+    CGAffineTransform off = CGAffineTransformMakeTranslation(0, 40);
+    card.transform = off;
+    cancel.transform = off;
+    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0.3 options:0 animations:^{
+        dim.alpha = 1;
+        card.transform = CGAffineTransformIdentity;
+        cancel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)closeMenu {
+    UIControl *d = self.menuDim;
+    if (!d) return;
+    self.menuDim = nil;
+    self.menuBlocks = nil;
+    [UIView animateWithDuration:0.16 animations:^{ d.alpha = 0; } completion:^(BOOL f) { [d removeFromSuperview]; }];
+}
+
+- (void)menuTap:(UIButton *)b {
+    NSArray *bl = self.menuBlocks;
+    id blk = (b.tag >= 0 && b.tag < (NSInteger)bl.count) ? bl[(NSUInteger)b.tag] : nil;
+    [self closeMenu];
+    if (blk && blk != (id)NSNull.null) ((void (^)(void))blk)();
+}
+
+- (void)showActionsFor:(NSMutableDictionary *)it {
     if (!it) return;
     NSString *t = it[@"t"];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
-        message:([t isKindOfClass:NSString.class] ? ClipPreview(t) : @"Hình ảnh")
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    if (gClipTarget)
-        [ac addAction:[UIAlertAction actionWithTitle:@"Dán" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { ClipUse(it, YES); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { ClipCopy(it); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:([it[@"fav"] boolValue] ? @"Bỏ yêu thích" : @"Yêu thích")
-        style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { ClipToggleFav(it); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Xoá" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipRemove(it); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    UIView *src = v ?: self.view;
-    ac.popoverPresentationController.sourceView = src;
-    ac.popoverPresentationController.sourceRect = src.bounds;
-    [self presentViewController:ac animated:YES completion:nil];
+    NSString *title = [t isKindOfClass:NSString.class] ? ClipPreview(t) : @"Hình ảnh";
+    if (title.length > 60) title = [[title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 60)]] stringByAppendingString:@"…"];
+    NSMutableArray *acts = [NSMutableArray new];
+    if (gClipTarget) [acts addObject:@{ @"t": @"Dán", @"b": [^{ ClipUse(it, YES); } copy] }];
+    [acts addObject:@{ @"t": @"Sao chép", @"b": [^{ ClipCopy(it); } copy] }];
+    [acts addObject:@{ @"t": ([it[@"fav"] boolValue] ? @"Bỏ yêu thích" : @"Yêu thích"), @"b": [^{ ClipToggleFav(it); } copy] }];
+    [acts addObject:@{ @"t": @"Xoá", @"d": @YES, @"b": [^{ ClipRemove(it); } copy] }];
+    [self showMenu:title actions:acts];
 }
 @end
 
@@ -4297,22 +4417,23 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
         _timeL = [UILabel new];
         _timeL.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
-        _timeL.textColor = [UIColor colorWithWhite:1 alpha:0.85];
+        _timeL.textColor = UIColor.secondaryLabelColor;
         _timeL.textAlignment = NSTextAlignmentCenter;
         _timeL.adjustsFontSizeToFitWidth = YES;
         _timeL.minimumScaleFactor = 0.7;
         _card = [UIView new];
-        _card.layer.cornerRadius = 7;
+        _card.layer.cornerRadius = 8;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.clipsToBounds = YES;
         _textL = [UILabel new];
         _textL.font = [UIFont systemFontOfSize:15];
-        _textL.textColor = [UIColor colorWithWhite:1 alpha:0.95];
+        _textL.textColor = UIColor.labelColor;
         _textL.numberOfLines = 1;
         _imgV = [UIImageView new];
         _imgV.contentMode = UIViewContentModeScaleAspectFill;
         _imgV.clipsToBounds = YES;
         _line = [UIView new];
-        _line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+        _line.backgroundColor = UIColor.separatorColor;
         [_card addSubview:_imgV];
         [_card addSubview:_textL];
         [self.contentView addSubview:_timeL];
@@ -4326,15 +4447,15 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     CGSize s = self.contentView.bounds.size;
     self.timeL.frame = CGRectMake(8, 0, 62, s.height);
     CGFloat x = 76;
-    self.card.frame = CGRectMake(x, 8, MAX(0, s.width - x - 16), MAX(0, s.height - 16));
-    self.textL.frame = CGRectInset(self.card.bounds, 10, 0);
+    self.card.frame = CGRectMake(x, 7, MAX(0, s.width - x - 16), MAX(0, s.height - 14));
+    self.textL.frame = CGRectInset(self.card.bounds, 12, 0);
     self.imgV.frame = self.card.bounds;
     CGFloat px = 1.0 / MAX(1.0, self.traitCollection.displayScale);
-    self.line.frame = CGRectMake(20, s.height - px, MAX(0, s.width - 40), px);
+    self.line.frame = CGRectMake(x, s.height - px, MAX(0, s.width - x - 16), px);
 }
 - (void)setHighlighted:(BOOL)h animated:(BOOL)a {
     [super setHighlighted:h animated:a];
-    self.card.alpha = h ? 0.6 : 1.0;
+    self.card.alpha = h ? 0.55 : 1.0;
 }
 @end
 
@@ -4350,38 +4471,33 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 
 @implementation AACKayokoVC
 
-- (CGFloat)cornerRadiusValue { return 22; }
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     UIView *cv = self.panel.contentView;
-    UIColor *ic = [UIColor colorWithWhite:1 alpha:0.8];
 
     self.head = [UIView new];
     [cv addSubview:self.head];
     [self addCloseSwipeTo:self.head];
 
     self.grabber = [UIView new];
-    self.grabber.backgroundColor = [UIColor colorWithWhite:1 alpha:0.3];
+    self.grabber.backgroundColor = UIColor.tertiaryLabelColor;
     self.grabber.layer.cornerRadius = 2.5;
     [self.head addSubview:self.grabber];
 
-    self.trashBtn = AACIconButton(@"trash", 22, UIImageSymbolWeightRegular, ic, @"Xoá lịch sử");
+    self.trashBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.trashBtn.accessibilityLabel = @"Xoá lịch sử";
     [self.trashBtn addTarget:self action:@selector(onTrash) forControlEvents:UIControlEventTouchUpInside];
     [self.head addSubview:self.trashBtn];
 
-    self.closeBtn = AACIconButton(@"chevron.compact.down", 26, UIImageSymbolWeightMedium, ic, @"Đóng");
+    self.closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.closeBtn.accessibilityLabel = @"Đóng";
     [self.closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
     [self.head addSubview:self.closeBtn];
 
     self.seg = [[UISegmentedControl alloc] initWithItems:@[@"Lịch sử ♡", @"♥ Yêu thích"]];
     self.seg.selectedSegmentIndex = 0;
-    self.seg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
-    self.seg.selectedSegmentTintColor = [UIColor colorWithWhite:1 alpha:0.24];
-    [self.seg setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.85],
-                                        NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
-    [self.seg setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:1.0],
-                                        NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightMedium] } forState:UIControlStateSelected];
+    [self.seg setTitleTextAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
+    [self.seg setTitleTextAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] } forState:UIControlStateSelected];
     [self.seg addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     [self.head addSubview:self.seg];
 
@@ -4400,24 +4516,31 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     self.empty.numberOfLines = 0;
     self.empty.textAlignment = NSTextAlignmentCenter;
     self.empty.font = [UIFont systemFontOfSize:15];
-    self.empty.textColor = [UIColor colorWithWhite:1 alpha:0.5];
+    self.empty.textColor = UIColor.secondaryLabelColor;
     self.empty.userInteractionEnabled = NO;
     [cv addSubview:self.empty];
 
+    [self refreshGlyphs];
     [self reload];
 }
 
+- (void)refreshGlyphs {
+    UIColor *c = [UIColor.secondaryLabelColor resolvedColorWithTraitCollection:self.traitCollection];
+    [self.trashBtn setImage:AACGlyph(@"trash", 20, UIImageSymbolWeightRegular, c) forState:UIControlStateNormal];
+    [self.closeBtn setImage:AACGlyph(@"chevron.compact.down", 26, UIImageSymbolWeightMedium, c) forState:UIControlStateNormal];
+}
+
 - (void)layoutContent:(CGSize)s {
-    CGFloat W = s.width, hh = 66;
+    CGFloat W = s.width, hh = 62;
     self.head.frame = CGRectMake(0, 0, W, hh);
     self.grabber.frame = CGRectMake((W - 36) / 2.0, 6, 36, 5);
-    self.trashBtn.frame = CGRectMake(18, 14, 44, 44);
-    self.closeBtn.frame = CGRectMake(W - 62, 14, 44, 44);
-    CGFloat sw = MAX(160.0, MIN(250.0, W - 150));
-    self.seg.frame = CGRectMake((W - sw) / 2.0, 19, sw, 34);
+    self.trashBtn.frame = CGRectMake(12, 14, 44, 44);
+    self.closeBtn.frame = CGRectMake(W - 56, 14, 44, 44);
+    CGFloat sw = MAX(150.0, MIN(250.0, W - 130));
+    self.seg.frame = CGRectMake((W - sw) / 2.0, 19, sw, 32);
     self.table.frame = CGRectMake(0, hh, W, MAX(0, s.height - hh));
     UIEdgeInsets in = self.table.contentInset;
-    in.bottom = self.view.safeAreaInsets.bottom;
+    in.bottom = [self bottomInset];
     self.table.contentInset = in;
     self.empty.frame = CGRectInset(self.table.frame, 24, 0);
 }
@@ -4433,18 +4556,16 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 
 - (void)onTrash {
     BOOL fav = self.seg.selectedSegmentIndex == 1;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:(fav ? @"Xoá tất cả mục yêu thích?" : @"Xoá lịch sử bảng tạm?")
-        message:(fav ? nil : @"Các mục yêu thích sẽ được giữ lại.") preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Xoá" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipClear(fav ? 2 : 0); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    [self showMenu:(fav ? @"Xoá tất cả mục yêu thích?" : @"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại.")
+           actions:@[ @{ @"t": (fav ? @"Xoá mục yêu thích" : @"Xoá lịch sử"), @"d": @YES, @"b": [^{ ClipClear(fav ? 2 : 0); } copy] } ]];
 }
 
 - (void)onLong:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     NSIndexPath *ip = [self.table indexPathForRowAtPoint:[g locationInView:self.table]];
     if (!ip || ip.row >= (NSInteger)self.rows.count) return;
-    [self showActionsFor:self.rows[ip.row] from:[self.table cellForRowAtIndexPath:ip]];
+    [[UIImpactFeedbackGenerator new] impactOccurred];
+    [self showActionsFor:self.rows[ip.row]];
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.rows.count; }
@@ -4456,13 +4577,13 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     c.timeL.text = [it[@"fav"] boolValue] ? [@"♥ " stringByAppendingString:tm] : tm;
     NSString *t = it[@"t"];
     if ([t isKindOfClass:NSString.class]) {
-        c.card.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+        c.card.backgroundColor = UIColor.tertiarySystemFillColor;
         c.textL.hidden = NO;
         c.textL.text = ClipPreview(t);
         c.imgV.hidden = YES;
         c.imgV.image = nil;
     } else {
-        c.card.backgroundColor = [UIColor colorWithWhite:1 alpha:0.96];
+        c.card.backgroundColor = UIColor.secondarySystemBackgroundColor;
         c.textL.hidden = YES;
         c.imgV.hidden = NO;
         c.imgV.image = ClipDisplayImage(it);
@@ -4482,8 +4603,10 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     BOOL fav = [it[@"fav"] boolValue];
     UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Xoá"
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipRemove(it); done(YES); }];
+    del.image = AACGlyph(@"trash.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
     UIContextualAction *fv = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:(fav ? @"Bỏ thích" : @"Yêu thích")
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipToggleFav(it); done(YES); }];
+    fv.image = AACGlyph(fav ? @"heart.slash.fill" : @"heart.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
     fv.backgroundColor = UIColor.systemPinkColor;
     return [UISwipeActionsConfiguration configurationWithActions:@[del, fv]];
 }
@@ -4493,6 +4616,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     NSMutableDictionary *it = self.rows[ip.row];
     UIContextualAction *cp = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"Sao chép"
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipCopy(it); done(YES); }];
+    cp.image = AACGlyph(@"doc.on.doc.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
     cp.backgroundColor = UIColor.systemGreenColor;
     return [UISwipeActionsConfiguration configurationWithActions:@[cp]];
 }
@@ -4512,25 +4636,28 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 @implementation AACCopyLogCell
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
-        self.contentView.layer.cornerRadius = 12;
+        self.contentView.layer.cornerRadius = 14;
+        self.contentView.layer.cornerCurve = kCACornerCurveContinuous;
         self.contentView.clipsToBounds = YES;
         _head = [UIView new];
-        _head.backgroundColor = [UIColor colorWithWhite:0.17 alpha:0.97];
+        _head.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return [UIColor colorWithWhite:(tc.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.24 : 0.17) alpha:0.96];
+        }];
         _body = [UIView new];
-        _body.backgroundColor = [UIColor colorWithWhite:1 alpha:0.97];
+        _body.backgroundColor = UIColor.tertiarySystemBackgroundColor;
         _body.clipsToBounds = YES;
         _titleL = [UILabel new];
-        _titleL.font = [UIFont systemFontOfSize:24 weight:UIFontWeightRegular];
+        _titleL.font = [UIFont systemFontOfSize:22 weight:UIFontWeightRegular];
         _titleL.textColor = [UIColor colorWithWhite:1 alpha:0.96];
         _timeL = [UILabel new];
-        _timeL.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        _timeL.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
         _timeL.textColor = [UIColor colorWithWhite:1 alpha:0.5];
         _favV = [UIImageView new];
         _favV.contentMode = UIViewContentModeScaleAspectFit;
         _favV.image = AACGlyph(@"star.fill", 15, UIImageSymbolWeightRegular, UIColor.systemYellowColor);
         _textL = [UILabel new];
         _textL.font = [UIFont systemFontOfSize:14];
-        _textL.textColor = [UIColor colorWithWhite:0.1 alpha:0.98];
+        _textL.textColor = UIColor.labelColor;
         _textL.numberOfLines = 0;
         _imgV = [UIImageView new];
         _imgV.contentMode = UIViewContentModeScaleAspectFill;
@@ -4548,11 +4675,11 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize s = self.contentView.bounds.size;
-    CGFloat hh = MIN(80.0, MAX(58.0, s.height * 0.3));
+    CGFloat hh = MIN(74.0, MAX(56.0, s.height * 0.3));
     self.head.frame = CGRectMake(0, 0, s.width, hh);
-    self.titleL.frame = CGRectMake(16, hh * 0.14, MAX(0, s.width - 52), 30);
+    self.titleL.frame = CGRectMake(16, (hh - 46) / 2.0, MAX(0, s.width - 52), 27);
     self.timeL.frame = CGRectMake(16, CGRectGetMaxY(self.titleL.frame) + 1, MAX(0, s.width - 32), 18);
-    self.favV.frame = CGRectMake(s.width - 30, 14, 16, 16);
+    self.favV.frame = CGRectMake(s.width - 30, 12, 16, 16);
     self.body.frame = CGRectMake(0, hh, s.width, MAX(0, s.height - hh));
     self.imgV.frame = self.body.bounds;
     CGFloat maxH = MAX(0, self.body.bounds.size.height - 24);
@@ -4561,7 +4688,9 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    self.contentView.alpha = h ? 0.75 : 1.0;
+    [UIView animateWithDuration:0.15 animations:^{
+        self.contentView.transform = h ? CGAffineTransformMakeScale(0.97, 0.97) : CGAffineTransformIdentity;
+    }];
 }
 @end
 
@@ -4586,8 +4715,8 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     [self addCloseSwipeTo:self.head];
 
     self.titleL = [UILabel new];
-    self.titleL.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
-    self.titleL.textColor = UIColor.whiteColor;
+    self.titleL.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    self.titleL.textColor = UIColor.labelColor;
     self.titleL.adjustsFontSizeToFitWidth = YES;
     self.titleL.minimumScaleFactor = 0.7;
     [self.head addSubview:self.titleL];
@@ -4599,7 +4728,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 
     self.flow = [UICollectionViewFlowLayout new];
     self.flow.scrollDirection = UICollectionViewScrollDirectionHorizontal;
-    self.flow.minimumLineSpacing = 14;
+    self.flow.minimumLineSpacing = 12;
     self.flow.minimumInteritemSpacing = 0;
     self.collection = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:self.flow];
     self.collection.backgroundColor = UIColor.clearColor;
@@ -4616,22 +4745,29 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     self.empty.numberOfLines = 0;
     self.empty.textAlignment = NSTextAlignmentCenter;
     self.empty.font = [UIFont systemFontOfSize:15];
-    self.empty.textColor = [UIColor colorWithWhite:1 alpha:0.5];
+    self.empty.textColor = UIColor.secondaryLabelColor;
     self.empty.userInteractionEnabled = NO;
     [cv addSubview:self.empty];
 
     [self reload];
 }
 
+- (void)refreshGlyphs {
+    UIColor *c = [UIColor.secondaryLabelColor resolvedColorWithTraitCollection:self.traitCollection];
+    UIImage *st = self.favMode ? AACGlyph(@"star.fill", 22, UIImageSymbolWeightRegular, UIColor.systemYellowColor)
+                               : AACGlyph(@"star", 22, UIImageSymbolWeightRegular, c);
+    [self.starBtn setImage:st forState:UIControlStateNormal];
+}
+
 - (void)layoutContent:(CGSize)s {
-    CGFloat W = s.width, hh = 72;
+    CGFloat W = s.width, hh = 62;
     self.head.frame = CGRectMake(0, 0, W, hh);
-    self.titleL.frame = CGRectMake(26, 16, MAX(0, W - 100), 42);
-    self.starBtn.frame = CGRectMake(W - 66, 15, 44, 44);
-    CGFloat bottom = MAX(self.view.safeAreaInsets.bottom, 12.0);
+    self.titleL.frame = CGRectMake(22, 12, MAX(0, W - 90), 40);
+    self.starBtn.frame = CGRectMake(W - 60, 10, 44, 44);
+    CGFloat bottom = [self bottomInset];
     CGFloat ch = MAX(0, s.height - hh - bottom);
     self.collection.frame = CGRectMake(0, hh, W, ch);
-    CGFloat cw = MIN(W * 0.84, 380.0);
+    CGFloat cw = MIN(W * 0.82, 380.0);
     CGSize item = CGSizeMake(cw, MAX(1.0, ch));
     UIEdgeInsets ins = UIEdgeInsetsMake(0, (W - cw) / 2.0, 0, (W - cw) / 2.0);
     if (!CGSizeEqualToSize(self.flow.itemSize, item) || !UIEdgeInsetsEqualToEdgeInsets(self.flow.sectionInset, ins)) {
@@ -4645,9 +4781,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 - (void)reload {
     self.rows = [self filteredRows:self.favMode];
     self.titleL.text = [NSString stringWithFormat:@"%lu %@", (unsigned long)self.rows.count, self.favMode ? @"mục yêu thích" : @"mục đã chép"];
-    UIImage *st = self.favMode ? AACGlyph(@"star.fill", 24, UIImageSymbolWeightRegular, UIColor.systemYellowColor)
-                               : AACGlyph(@"star", 24, UIImageSymbolWeightRegular, [UIColor colorWithWhite:1 alpha:0.55]);
-    [self.starBtn setImage:st forState:UIControlStateNormal];
+    [self refreshGlyphs];
     [self.collection reloadData];
     self.empty.hidden = self.rows.count > 0;
     self.empty.text = self.favMode ? @"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm"
@@ -4656,6 +4790,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 
 - (void)onStar {
     self.favMode = !self.favMode;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
     [self reload];
     [self.collection setContentOffset:CGPointZero animated:NO];
 }
@@ -4664,7 +4799,8 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     if (g.state != UIGestureRecognizerStateBegan) return;
     NSIndexPath *ip = [self.collection indexPathForItemAtPoint:[g locationInView:self.collection]];
     if (!ip || ip.item >= (NSInteger)self.rows.count) return;
-    [self showActionsFor:self.rows[ip.item] from:[self.collection cellForItemAtIndexPath:ip]];
+    [[UIImpactFeedbackGenerator new] impactOccurred];
+    [self showActionsFor:self.rows[ip.item]];
 }
 
 - (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)s { return (NSInteger)self.rows.count; }
@@ -4706,42 +4842,112 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 }
 @end
 
+// ---- Vi tri bang ----
+// De len ban phim: dung vung ban phim (giu hang phim tat TrollPad o tren neu co).
+// Nam tren ban phim: the bo tron cach mep tren ban phim 2pt.
+static CGRect ClipHostFrame(UIView *sup, BOOL floating) {
+    CGRect sb = sup.bounds;
+    CGFloat W = sb.size.width, H = sb.size.height;
+    id<UICoordinateSpace> sp = sup.window.windowScene.screen.coordinateSpace ?: UIScreen.mainScreen.coordinateSpace;
+    CGFloat kbTop = H;
+    if (!CGRectIsEmpty(gKbEnd) && sp) {
+        CGRect kb = [sup convertRect:gKbEnd fromCoordinateSpace:sp];
+        if (CGRectGetMinY(kb) > 40 && CGRectGetMinY(kb) < H - 20) kbTop = CGRectGetMinY(kb);
+    }
+    if (!floating) {
+        CGFloat top = kbTop < H ? kbTop : H * 0.58;
+        if (gKbBarOn && gKbTopOn) {
+            for (UIView *P in [gTops allObjects]) {
+                UIView *L = objc_getAssociatedObject(P, kKbTopL);
+                if (!L || L.superview != P || L.hidden || P.hidden || !P.window) continue;
+                CGRect pr = [sup convertRect:P.bounds fromCoordinateSpace:P];
+                CGFloat b = CGRectGetMaxY(pr);
+                if (b > top && b < top + 90) top = b;
+            }
+        }
+        top = MAX(top, H * 0.25);
+        return CGRectMake(0, top, W, H - top);
+    }
+    CGFloat safeTop = sup.safeAreaInsets.top;
+    CGFloat bottom = kbTop < H ? kbTop - 2.0 : H - MAX(sup.safeAreaInsets.bottom, 8.0);
+    CGFloat h = MAX(180.0, MIN(340.0, bottom - safeTop - 8.0));
+    return CGRectMake(8, bottom - h, MAX(0, W - 16), h);
+}
+
+static void ClipLayoutHost(BOOL animated) {
+    AACPanelVC *vc = gClipVC;
+    UIView *h = vc.view, *sup = h.superview;
+    if (!vc || !sup) return;
+    CGRect f = ClipHostFrame(sup, vc.floating);
+    void (^apply)(void) = ^{
+        h.bounds = CGRectMake(0, 0, f.size.width, f.size.height);
+        h.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        [h layoutIfNeeded];
+    };
+    if (animated) [UIView animateWithDuration:0.25 animations:apply];
+    else apply();
+    if (gClipWin) gClipWin.panelRect = f;
+    if (!vc.floating) [sup bringSubviewToFront:h];
+}
+
+// ---- De len ban phim: cua so ban phim co the tu xu ly hitTest -> uu tien bang cua tweak ----
+static UIView *(*orig_kbHit)(id, SEL, CGPoint, UIEvent *);
+static Class gKbHitClass;
+static UIView *new_kbHit(id self, SEL _cmd, CGPoint pt, UIEvent *ev) {
+    @try {
+        AACPanelVC *vc = gClipVC;
+        UIView *h = vc.view;
+        if (vc && !vc.floating && h.window == self && !h.hidden) {
+            CGPoint p = [h convertPoint:pt fromView:(UIView *)self];
+            if ([h pointInside:p withEvent:ev]) {
+                UIView *r = [h hitTest:p withEvent:ev];
+                return r ?: h;
+            }
+        }
+    } @catch (__unused id x) {}
+    return orig_kbHit ? orig_kbHit(self, _cmd, pt, ev) : nil;
+}
+
+static void ClipHookKbHit(Class c) {
+    if (gKbHitClass || !c) return;
+    gKbHitClass = c;
+    MSHookMessageEx(c, @selector(hitTest:withEvent:), (IMP)new_kbHit, (IMP *)&orig_kbHit);
+}
+
 static void ClipNotify(void) {
     static BOOL pending;
     if (pending) return;
     pending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         pending = NO;
-        AACPanelVC *vc = (AACPanelVC *)gClipWin.rootViewController;
-        if ([vc isKindOfClass:AACPanelVC.class]) [vc reload];
+        [gClipVC reload];
     });
 }
 
 // restore = YES: tra focus ve o nhap ban dau neu can
 static void ClipHide(BOOL restore, void (^done)(void)) {
-    AACClipWindow *w = gClipWin;
-    if (!w) { if (done) done(); return; }
-    gClipWin = nil;
+    AACPanelVC *vc = gClipVC;
+    if (!vc) { if (done) done(); return; }
+    gClipVC = nil;
     gClipKind = 0;
-    AACPanelVC *vc = (AACPanelVC *)w.rootViewController;
-    BOOL wasKey = w.isKeyWindow;
-    [w endEditing:YES];
+    AACClipWindow *w = gClipWin;
+    gClipWin = nil;
+    BOOL over = !vc.floating;
+    [vc.view endEditing:YES];
     void (^fin)(BOOL) = ^(BOOL finished) {
+        [vc.view removeFromSuperview];
+        [vc removeFromParentViewController];
         w.hidden = YES;
+        if (over && gOwnUI > 0) gOwnUI--;
         if (restore) {
             UIResponder *fr = gClipTarget;
             UIWindow *tw = gClipTargetWin;
-            if (wasKey && tw && !tw.isKeyWindow) [tw makeKeyWindow];
+            if (tw && !tw.isKeyWindow && fr && !fr.isFirstResponder) [tw makeKeyWindow];
             if (fr && !fr.isFirstResponder && fr.canBecomeFirstResponder) [fr becomeFirstResponder];
         }
         if (done) done();
     };
-    if ([vc isKindOfClass:AACPanelVC.class]) {
-        if (vc.presentedViewController) [vc dismissViewControllerAnimated:NO completion:nil];
-        [vc animateOut:fin];
-    } else {
-        fin(YES);
-    }
+    [vc animateOut:fin];
 }
 
 static void ClipOpen(int kind, UIWindow *kbWin) {
@@ -4756,32 +4962,47 @@ static void ClipOpen(int kind, UIWindow *kbWin) {
             if ([sc isKindOfClass:UIWindowScene.class] && sc.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)sc; break; }
         }
     }
-    if (!scene) return;
-    if (!fw) {
+    if (!fw && scene) {
         for (UIWindow *x in scene.windows) if (x.isKeyWindow) { fw = x; break; }
     }
     gClipTargetWin = fw;
     ClipLoad();
     ClipCheckPasteboard(YES);
-    AACClipWindow *w = [[AACClipWindow alloc] initWithWindowScene:scene];
-    w.frame = scene.coordinateSpace.bounds;
-    // Cao hon moi cua so (ke ca cua so ban phim) de de len ban phim
-    CGFloat lvl = UIWindowLevelAlert + 10;
-    for (UIWindow *x in scene.windows) lvl = MAX(lvl, x.windowLevel + 1);
-    if (kbWin) lvl = MAX(lvl, kbWin.windowLevel + 1);
-    w.windowLevel = lvl;
-    w.backgroundColor = UIColor.clearColor;
-    AACPanelVC *vc = kind == 2 ? [AACCopyLogVC new] : [AACKayokoVC new];
-    w.rootViewController = vc;
-    gClipWin = w;
+
+    BOOL over = gClipOver && kbWin != nil;
+    AACPanelVC *vc = kind == 2 ? (AACPanelVC *)[AACCopyLogVC new] : (AACPanelVC *)[AACKayokoVC new];
+    vc.floating = !over;
+    if (over) {
+        // Gan bang vao CHINH cua so ban phim -> nam tren cac phim (iOS ve ban phim tren moi cua so cua app)
+        gOwnUI++;
+        ClipHookKbHit(kbWin.class);
+        UIView *v = vc.view;   // nap view (viewDidLoad)
+        objc_setAssociatedObject(v, kNoTouch, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v.layer, kNoTouch, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [kbWin addSubview:v];
+    } else {
+        if (!scene) return;
+        AACClipWindow *w = [[AACClipWindow alloc] initWithWindowScene:scene];
+        w.frame = scene.coordinateSpace.bounds;
+        w.windowLevel = UIWindowLevelAlert + 10;
+        w.backgroundColor = UIColor.clearColor;
+        AACClipRootVC *root = [AACClipRootVC new];
+        w.rootViewController = root;
+        [root addChildViewController:vc];
+        [root.view addSubview:vc.view];
+        [vc didMoveToParentViewController:root];
+        gClipWin = w;
+        w.hidden = NO;
+    }
+    gClipVC = vc;
     gClipKind = kind;
-    w.hidden = NO;
+    ClipLayoutHost(NO);
     [vc animateIn];
 }
 
 static void ClipToggle(int kind, UIWindow *kbWin) {
     if (!OnMain()) return;
-    if (gClipWin) {
+    if (gClipVC) {
         BOOL same = gClipKind == kind;
         ClipHide(YES, same ? nil : ^{ ClipOpen(kind, kbWin); });
         return;
@@ -4789,10 +5010,10 @@ static void ClipToggle(int kind, UIWindow *kbWin) {
     ClipOpen(kind, kbWin);
 }
 
-// Cham ra ngoai bang (vao app) -> dong bang. Cham tren ban phim (hang phim tat TrollPad) khong dong.
+// Cham vao app (ngoai bang) -> dong bang. Cham tren ban phim / hop thoai he thong khong dong.
 static void ClipOutsideTouch(UIWindow *w, UIEvent *e) {
-    if (!gClipWin || !w || w == gClipWin) return;
-    if (w.windowLevel > UIWindowLevelNormal + 1) return;   // hop thoai he thong (vd. "Cho phep dan") / cua so phu
+    if (!gClipVC || !w || w == gClipWin) return;
+    if (w.windowLevel > UIWindowLevelNormal + 1) return;
     NSString *cn = NSStringFromClass(w.class);
     if (KbName(cn) || [cn containsString:@"TextEffects"]) return;
     for (UITouch *t in e.allTouches) {
@@ -4810,24 +5031,19 @@ static void KbInstallObservers(void) {
     [nc addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         NSValue *v = n.userInfo[UIKeyboardFrameEndUserInfoKey];
         if (v) gKbEnd = v.CGRectValue;
-        AACPanelVC *vc = (AACPanelVC *)gClipWin.rootViewController;
-        if ([vc isKindOfClass:AACPanelVC.class]) {
-            [UIView animateWithDuration:0.25 animations:^{
-                [vc.view setNeedsLayout];
-                [vc.view layoutIfNeeded];
-            }];
-        }
+        if (gClipVC) ClipLayoutHost(YES);
     }];
     [nc addObserverForName:UIKeyboardDidShowNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         NSValue *v = n.userInfo[UIKeyboardFrameEndUserInfoKey];
         if (v) gKbEnd = v.CGRectValue;
         KbPbRefresh(YES);
         KbBarUpdateStatesSoon();
+        if (gClipVC) ClipLayoutHost(NO);
     }];
     [nc addObserverForName:UIKeyboardDidHideNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         gKbEnd = CGRectZero;
         KbTimerStop();
-        if (gClipWin && !gClipWin.isKeyWindow) ClipHide(NO, nil);   // ban phim dong -> dong bang de len ban phim
+        if (gClipVC) ClipHide(NO, nil);   // ban phim dong -> dong bang
     }];
     void (^began)(NSNotification *) = ^(NSNotification *n) {
         if ([n.object isKindOfClass:UIResponder.class]) KbUndoTrack((UIResponder *)n.object);
@@ -5925,7 +6141,7 @@ static void NotifyPrevCrash(int attempt) {
         NSString *bp = NSBundle.mainBundle.bundlePath;
         if (!bp || [bp.pathExtension isEqualToString:@"appex"]) return;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
-                                                                 kClipKey: @YES, kCopyLogKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
+                                                                 kClipKey: @YES, kCopyLogKey: @NO, kClipOverKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
                                                                  kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
         InstallSignals();
         InstallEH(0);
