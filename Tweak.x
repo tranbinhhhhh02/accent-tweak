@@ -6279,7 +6279,7 @@ static void NotifyPrevCrash(int attempt) {
         InstallDockBar();
         KbForceInstall();
         KbInstallObservers();
-        // An thanh trang thai / Home: cai som (vong lap dau) roi ap dung lai khi cua so da hien
+        // thanh trang thai / Home: cai som (vong lap dau) roi ap dung lai khi cua so da hien
         dispatch_async(dispatch_get_main_queue(), ^{ @try { AACApplySystemBars(); } @catch (__unused id x) {} });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             @try { AACApplySystemBars(); } @catch (__unused id x) {}
