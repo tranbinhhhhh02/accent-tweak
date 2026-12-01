@@ -27,7 +27,6 @@ static NSString *const kKbTopKey   = @"AccentColorAll_KbTopMode";
 static NSString *const kKeepAliveKey = @"AccentColorAll_KeepAlive";
 static NSString *const kClipKey      = @"AccentColorAll_Clipboard";      // Kayoko
 static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";        // CopyLog
-static NSString *const kClipOverKey  = @"AccentColorAll_ClipOverKeyboard"; // bang de len ban phim
 static NSString *const kClipAutoKey  = @"AccentColorAll_ClipAutoPaste";
 static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
@@ -87,7 +86,8 @@ static BOOL        gKbTopOn;
 static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
 static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
 static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
-static BOOL        gClipOver;                               // YES = bang de len ban phim, NO = nam tren ban phim
+static BOOL        gClipOver = YES;                         // luon de len ban phim (mac dinh co dinh, khong con cau hinh)
+static BOOL        gKbForce = YES;                          // ep hien thanh goi y / tu goi y: luon bat (khong con cong tac)
 static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
 static __thread BOOL gTintBypass;
 
@@ -248,7 +248,7 @@ static void RefreshCache(void) {
     gClipOn = [d boolForKey:kClipKey];
     gCopyLogOn = [d boolForKey:kCopyLogKey];
     if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }   // chi 1 trong 2
-    gClipOver = [d boolForKey:kClipOverKey];
+    gKbForce = YES;
     gClipAutoPaste = [d boolForKey:kClipAutoKey];
     gClipSaveImg = [d boolForKey:kClipImgKey];
     gBgDeclare = [d boolForKey:kBgDeclareKey];
@@ -1826,14 +1826,14 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 1) return 8;
+    if (s == 1) return 7;
     if (s == 2) return 4;
     return PeekCrash().length ? 3 : 2;
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? @"Hành vi" : (s == 1 ? @"Bàn phím" : @"Màu nhấn"); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 2) return nil;
-    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu. Tắt \"Bảng đè lên bàn phím\" nếu muốn bảng nằm ngay trên bàn phím." : nil;
+    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -1875,7 +1875,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     }
     if (ip.section == 1) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        if (ip.row == 7) {
+        if (ip.row == 6) {
             cell.textLabel.text = @"Xoá lịch sử bảng tạm…";
             cell.textLabel.textColor = UIColor.systemRedColor;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -1889,8 +1889,7 @@ static BOOL HostDeclaresAudioRaw(void) {
             case 1: cell.textLabel.text = @"Dạng TrollPad"; key = kKbTopKey; act = @selector(kbTopChanged:); break;
             case 2: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
             case 3: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
-            case 4: cell.textLabel.text = @"Bảng đè lên bàn phím"; key = kClipOverKey; act = @selector(clipOverChanged:); break;
-            case 5: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
+            case 4: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
             default: cell.textLabel.text = @"Lưu cả hình ảnh"; key = kClipImgKey; act = @selector(clipImgChanged:); break;
         }
         ks.on = [d boolForKey:key];
@@ -1922,7 +1921,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section == 1 && ip.row == 7) { [self confirmClipClear]; return; }
+    if (ip.section == 1 && ip.row == 6) { [self confirmClipClear]; return; }
     if (ip.section != 0) return;
     if (ip.row == 1) [self pickColor];
     else if (ip.row == 2) [self showCrash];
@@ -1980,12 +1979,6 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (void)clipChanged:(UISwitch *)sw { [self setClip:YES on:sw.isOn]; }
-
-- (void)clipOverChanged:(UISwitch *)sw {
-    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kClipOverKey];
-    gClipOver = sw.isOn;
-    ClipHide(NO, nil);
-}
 
 - (void)copyLogChanged:(UISwitch *)sw { [self setClip:NO on:sw.isOn]; }
 
@@ -3306,6 +3299,16 @@ static CGFloat KbClipPlace(UIView *dock) {
     return minX;
 }
 
+// Ban phim so (Number/Phone/NamePhone/Decimal pad): dock khong co qua dia cau nen thanh phim tat bi dat sai cho / hien loi
+static BOOL KbNumericPadActive(void) {
+    UIResponder *fr = KbFirstResponder();
+    SEL sKt = @selector(keyboardType);
+    if (!fr || ![fr respondsToSelector:sKt]) return NO;
+    long long kt = ((long long (*)(id, SEL))objc_msgSend)(fr, sKt);
+    return kt == UIKeyboardTypeNumberPad || kt == UIKeyboardTypePhonePad || kt == UIKeyboardTypeNamePhonePad ||
+           kt == UIKeyboardTypeDecimalPad || kt == UIKeyboardTypeASCIICapableNumberPad;
+}
+
 static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     UIStackView *bar = objc_getAssociatedObject(dock, kKbBarView);
     if (!gKbBarOn) {
@@ -3319,7 +3322,7 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     }
     if (bar.superview != dock) [dock addSubview:bar];
     CGRect b = dock.bounds;
-    if (b.size.height < 20.0) { bar.hidden = YES; return; }
+    if (b.size.height < 20.0 || KbNumericPadActive()) { bar.hidden = YES; return; }
 
     NSMutableArray *items = [NSMutableArray new];
     KbCollectItems(dock, dock, KbDockSkips(dock), 0, items);
@@ -3341,6 +3344,7 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
             left = CGRectGetMaxX(f) + 8.0;
         }
     }
+    if (bestX == CGFLOAT_MAX) { bar.hidden = YES; return; }   // khong thay moc ben trai (qua dia cau) -> khong dat bua
     if (rmin < CGFLOAT_MAX) right = rmin - 8.0;
     if (clipMinX < CGFLOAT_MAX) right = MIN(right, clipMinX - 6.0);
     CGFloat w = MIN(right - left, 340.0);
@@ -3351,6 +3355,135 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     bar.frame = CGRectMake(cx - w / 2.0, cy - h / 2.0, w, h);
     [dock bringSubviewToFront:bar];
 }
+
+// =====================================================================================
+// EP HIEN THANH GOI Y (QuickType) / TU GOI Y
+// Nhieu app tat autocorrect / prediction nen iOS khong ve hang goi y -> Dang TrollPad khong co cho de gan nut.
+// Ep cac thuoc tinh traits ve "Yes" (tru o mat khau, so/dien thoai/email/URL, o username/OTP de khong sua nham).
+// =====================================================================================
+static BOOL KbForceTypeOK(long long kt) {
+    switch (kt) {
+        case UIKeyboardTypeDefault:
+        case UIKeyboardTypeASCIICapable:
+        case UIKeyboardTypeNumbersAndPunctuation:
+        case UIKeyboardTypeTwitter:
+        case UIKeyboardTypeWebSearch:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static BOOL KbForceTextOK(id ct) {
+    if (![ct isKindOfClass:NSString.class] || ![(NSString *)ct length]) return YES;
+    static NSSet *bad;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        bad = [NSSet setWithObjects:@"username", @"password", @"newPassword", @"oneTimeCode", @"emailAddress", @"URL", nil];
+    });
+    return ![bad containsObject:ct];
+}
+
+// t: UITextField / UITextView / UITextInputTraits / WKContentView (chi doc thuoc tinh qua runtime, khong phu thuoc lop)
+static BOOL KbForceAllowed(id t) {
+    if (!gKbForce || !t) return NO;
+    SEL sSec = @selector(isSecureTextEntry), sKt = @selector(keyboardType), sCt = @selector(textContentType);
+    if ([t respondsToSelector:sSec] && ((BOOL (*)(id, SEL))objc_msgSend)(t, sSec)) return NO;
+    if ([t respondsToSelector:sKt] && !KbForceTypeOK(((long long (*)(id, SEL))objc_msgSend)(t, sKt))) return NO;
+    if ([t respondsToSelector:sCt] && !KbForceTextOK(((id (*)(id, SEL))objc_msgSend)(t, sCt))) return NO;
+    return YES;
+}
+
+static void KbForceHook(Class c, SEL s, IMP n, IMP *o) {
+    if (!c || !s || !n || !o || !class_getInstanceMethod(c, s)) return;
+    MSHookMessageEx(c, s, n, o);
+}
+
+// Bo 3 ham thay the (autocorrectionType / spellCheckingType / predictionType) cho moi lop, moi lop co con tro goc rieng.
+// Gia tri "Yes" cua ca 3 enum deu bang 2.
+#define KB_FORCE_SET(P) \
+static long long (*orig_##P##_ac)(id, SEL); \
+static long long new_##P##_ac(id self, SEL _cmd) { \
+    long long r = orig_##P##_ac ? orig_##P##_ac(self, _cmd) : 0; \
+    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
+} \
+static long long (*orig_##P##_sp)(id, SEL); \
+static long long new_##P##_sp(id self, SEL _cmd) { \
+    long long r = orig_##P##_sp ? orig_##P##_sp(self, _cmd) : 0; \
+    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
+} \
+static long long (*orig_##P##_pr)(id, SEL); \
+static long long new_##P##_pr(id self, SEL _cmd) { \
+    long long r = orig_##P##_pr ? orig_##P##_pr(self, _cmd) : 0; \
+    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
+} \
+static void KbForceHookSet_##P(Class c) { \
+    KbForceHook(c, @selector(autocorrectionType), (IMP)new_##P##_ac, (IMP *)&orig_##P##_ac); \
+    KbForceHook(c, @selector(spellCheckingType),  (IMP)new_##P##_sp, (IMP *)&orig_##P##_sp); \
+    KbForceHook(c, NSSelectorFromString(@"predictionType"), (IMP)new_##P##_pr, (IMP *)&orig_##P##_pr); \
+}
+
+KB_FORCE_SET(tr)   // UITextInputTraits (doi tuong traits ma UIKeyboardImpl doc)
+KB_FORCE_SET(wk)   // WKContentView (o nhap trong webview)
+
+// Tuy chon "Du doan" toan he thong (Cai dat > Chung > Ban phim > Du doan): ep bat khi tinh nang dang bat
+static BOOL (*orig_prefBool)(id, SEL, id);
+static BOOL new_prefBool(id self, SEL _cmd, id key) {
+    BOOL r = orig_prefBool ? orig_prefBool(self, _cmd, key) : NO;
+    if (!r && gKbForce && [key isKindOfClass:NSString.class] && [(NSString *)key isEqualToString:@"KeyboardPrediction"]) return YES;
+    return r;
+}
+
+// An toan khi goi nhieu lan: moi nhom chi hook mot lan, lop nap muon (WebKit) se duoc thu lai khi ban phim hien
+static void KbForceInstall(void) {
+    static BOOL doneTr, doneWk, donePref;
+    if (!doneTr) {
+        Class c = NSClassFromString(@"UITextInputTraits");
+        if (c) { doneTr = YES; KbForceHookSet_tr(c); }
+    }
+    if (!doneWk) {
+        Class c = NSClassFromString(@"WKContentView");
+        if (c) { doneWk = YES; KbForceHookSet_wk(c); }
+    }
+    if (!donePref) {
+        Class c = NSClassFromString(@"UIKeyboardPreferencesController");
+        SEL s = NSSelectorFromString(@"boolForPreferenceKey:");
+        if (c) {
+            donePref = YES;
+            KbForceHook(c, s, (IMP)new_prefBool, (IMP *)&orig_prefBool);
+        }
+    }
+}
+
+%hook UITextField
+- (UITextAutocorrectionType)autocorrectionType {
+    UITextAutocorrectionType r = %orig;
+    return (r != UITextAutocorrectionTypeYes && KbForceAllowed(self)) ? UITextAutocorrectionTypeYes : r;
+}
+- (UITextSpellCheckingType)spellCheckingType {
+    UITextSpellCheckingType r = %orig;
+    return (r != UITextSpellCheckingTypeYes && KbForceAllowed(self)) ? UITextSpellCheckingTypeYes : r;
+}
+- (UITextPredictionType)predictionType {
+    UITextPredictionType r = %orig;
+    return (r != UITextPredictionTypeYes && KbForceAllowed(self)) ? UITextPredictionTypeYes : r;
+}
+%end
+
+%hook UITextView
+- (UITextAutocorrectionType)autocorrectionType {
+    UITextAutocorrectionType r = %orig;
+    return (r != UITextAutocorrectionTypeYes && KbForceAllowed(self)) ? UITextAutocorrectionTypeYes : r;
+}
+- (UITextSpellCheckingType)spellCheckingType {
+    UITextSpellCheckingType r = %orig;
+    return (r != UITextSpellCheckingTypeYes && KbForceAllowed(self)) ? UITextSpellCheckingTypeYes : r;
+}
+- (UITextPredictionType)predictionType {
+    UITextPredictionType r = %orig;
+    return (r != UITextPredictionTypeYes && KbForceAllowed(self)) ? UITextPredictionTypeYes : r;
+}
+%end
 
 // ---- Dang TrollPad: Hoan tac/Lam lai/Dan ben trai, B/I/U ben phai hang goi y tu (nhu anh mau) ----
 KEY(kKbTopL) KEY(kKbTopR) KEY(kKbTopOrig) KEY(kKbTopTry)
@@ -3591,6 +3724,7 @@ static void new_dockLayout(id self, SEL _cmd) {
     if (orig_dockLayout) orig_dockLayout(self, _cmd);
     @try {
         UIView *dock = (UIView *)self;
+        KbForceInstall();   // lop nap muon (WebKit...) duoc hook ngay khi ban phim hien
         if (!gDocks) gDocks = [NSHashTable weakObjectsHashTable];
         [gDocks addObject:dock];
         CGFloat clipX = KbClipPlace(dock);
@@ -5231,7 +5365,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
 
 - (void)timerFired {                                               // 0x5ad2c
     if (!self.isImmortalized) return;
-    if (self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) [self beginBackgroundAssertion];
+    if ((self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self beginBackgroundAssertion];
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     if (![[session category] isEqualToString:kIPATweaksAVCategoryPlayback]) {
         [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
@@ -5249,16 +5383,14 @@ static void IPATweaksReadImmortalizerPrefs(void);
     if (!app) return;
     UIBackgroundTaskIdentifier old = self.bgTask;
     __weak IPATweaksBackgroundKeepAliveService *weakSelf = self;
-    self.bgTask = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
+    __block UIBackgroundTaskIdentifier mine = UIBackgroundTaskInvalid;
+    mine = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
+        // Het han: ket thuc ngay, khong xin lai trong nen (xin lai vong lap khien iOS kill app -> mo lai bi reload)
         IPATweaksBackgroundKeepAliveService *strongSelf = weakSelf;
-        if (strongSelf && strongSelf.isImmortalized) {
-            UIBackgroundTaskIdentifier fresh = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:nil];
-            UIBackgroundTaskIdentifier prev = strongSelf.bgTask;
-            strongSelf.bgTask = fresh;
-            if (prev && prev != UIBackgroundTaskInvalid) [app endBackgroundTask:prev];
-            dispatch_async(dispatch_get_main_queue(), ^{ [strongSelf beginBackgroundAssertion]; });
-        }
+        if (strongSelf && strongSelf.bgTask == mine) strongSelf.bgTask = UIBackgroundTaskInvalid;
+        if (mine != UIBackgroundTaskInvalid) { [app endBackgroundTask:mine]; mine = UIBackgroundTaskInvalid; }
     }];
+    self.bgTask = mine;
     if (old && old != UIBackgroundTaskInvalid) [app endBackgroundTask:old];
 }
 
@@ -5726,12 +5858,12 @@ typedef struct { __unsafe_unretained Class cls; SEL sel; IMP orig; } IPATweaksIM
 static IMP  gIMOrigAppState, gIMOrigPostName, gIMOrigPost, gIMOrigSetDelegate, gIMOrigWillPresent;
 static BOOL gIMInBackground;                 // dylib 0x333130
 static BOOL gIMEnabled;                      // dylib 0x333140
-static NSUInteger gIMSuppressed;             // dylib 0x333138
+__attribute__((unused)) static NSUInteger gIMSuppressed;             // dylib 0x333138
 static NSSet *gIMBgNames;                    // dylib 0x333100
 static IPATweaksIMHookEntry gIMHooks[32];    // dylib 0x333160
 static NSUInteger gIMHookCount;              // dylib 0x333158
 
-static BOOL IPATweaksIMIsSuppressedName(NSString *name) {          // 0xaa44 / block 0xaac0
+__attribute__((unused)) static BOOL IPATweaksIMIsSuppressedName(NSString *name) {          // 0xaa44 / block 0xaac0
     if (!name) return NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -5752,24 +5884,19 @@ static void IPATweaksIMTrackState(NSString *name) {
 }
 
 static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {       // 0xa1b0
-    if (gIMEnabled) return UIApplicationStateActive;
     return gIMOrigAppState ? ((NSInteger (*)(id, SEL))gIMOrigAppState)(self, _cmd) : UIApplicationStateActive;
 }
 
 static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {   // 0xa210
     IPATweaksIMTrackState(name);
-    if (gIMEnabled && IPATweaksIMIsSuppressedName(name)) {
-        gIMSuppressed++;
-    } else if (gIMOrigPostName) {
+    if (gIMOrigPostName) {
         ((void (*)(id, SEL, id, id, id))gIMOrigPostName)(self, _cmd, name, obj, ui);
     }
 }
 
 static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {                          // 0xa34c
     if (n) IPATweaksIMTrackState(n.name);
-    if (gIMEnabled && n && IPATweaksIMIsSuppressedName(n.name)) {
-        gIMSuppressed++;
-    } else if (gIMOrigPost) {
+    if (gIMOrigPost) {
         ((void (*)(id, SEL, id))gIMOrigPost)(self, _cmd, n);
     }
 }
@@ -5798,7 +5925,6 @@ static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {       
 // Hook chung cho delegate/scene delegate: applicationWillResignActive:, applicationDidEnterBackground:,
 // sceneWillResignActive:, sceneDidEnterBackground:  (dylib 0xac1c)
 static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
-    if (gIMEnabled) { gIMSuppressed++; return; }
     Class cls = object_getClass(self);
     for (NSUInteger i = 0; i < gIMHookCount; i++) {
         if (gIMHooks[i].sel == _cmd && (gIMHooks[i].cls == cls || [self isKindOfClass:gIMHooks[i].cls])) {
@@ -6141,7 +6267,7 @@ static void NotifyPrevCrash(int attempt) {
         NSString *bp = NSBundle.mainBundle.bundlePath;
         if (!bp || [bp.pathExtension isEqualToString:@"appex"]) return;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
-                                                                 kClipKey: @YES, kCopyLogKey: @NO, kClipOverKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
+                                                                 kClipKey: @YES, kCopyLogKey: @NO, kClipAutoKey: @YES, kClipImgKey: @YES,
                                                                  kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
         InstallSignals();
         InstallEH(0);
@@ -6151,6 +6277,7 @@ static void NotifyPrevCrash(int attempt) {
         %init;
         %init(AACContents);
         InstallDockBar();
+        KbForceInstall();
         KbInstallObservers();
         // An thanh trang thai / Home: cai som (vong lap dau) roi ap dung lai khi cua so da hien
         dispatch_async(dispatch_get_main_queue(), ^{ @try { AACApplySystemBars(); } @catch (__unused id x) {} });
