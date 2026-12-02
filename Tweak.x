@@ -27,7 +27,7 @@ static NSString *const kKbTopKey   = @"AccentColorAll_KbTopMode";
 static NSString *const kKeepAliveKey = @"AccentColorAll_KeepAlive";
 static NSString *const kClipKey      = @"AccentColorAll_Clipboard";      // Kayoko
 static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";        // CopyLog
-static NSString *const kKbForceKey   = @"AccentColorAll_KbForceSuggest";   // ep hien thanh goi y / tu goi y
+static NSString *const kClipOverKey  = @"AccentColorAll_ClipOverKeyboard"; // bang de len ban phim
 static NSString *const kClipAutoKey  = @"AccentColorAll_ClipAutoPaste";
 static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
@@ -87,8 +87,7 @@ static BOOL        gKbTopOn;
 static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
 static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
 static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
-static BOOL        gClipOver = YES;                         // luon de len ban phim (mac dinh co dinh, khong con cau hinh)
-static BOOL        gKbForce;                                // ep hien thanh goi y / tu goi y
+static BOOL        gClipOver;                               // YES = bang de len ban phim, NO = nam tren ban phim
 static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
 static __thread BOOL gTintBypass;
 
@@ -249,7 +248,7 @@ static void RefreshCache(void) {
     gClipOn = [d boolForKey:kClipKey];
     gCopyLogOn = [d boolForKey:kCopyLogKey];
     if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }   // chi 1 trong 2
-    gKbForce = [d boolForKey:kKbForceKey];
+    gClipOver = [d boolForKey:kClipOverKey];
     gClipAutoPaste = [d boolForKey:kClipAutoKey];
     gClipSaveImg = [d boolForKey:kClipImgKey];
     gBgDeclare = [d boolForKey:kBgDeclareKey];
@@ -1834,7 +1833,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? @"Hành vi" : (s == 1 ? @"Bàn phím" : @"Màu nhấn"); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 2) return nil;
-    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu. Ép hiện gợi ý: bật thanh gợi ý và từ gợi ý cả ở app mặc định ẩn (cần để Dạng TrollPad hoạt động ở mọi app)." : nil;
+    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu. Tắt \"Bảng đè lên bàn phím\" nếu muốn bảng nằm ngay trên bàn phím." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -1890,7 +1889,7 @@ static BOOL HostDeclaresAudioRaw(void) {
             case 1: cell.textLabel.text = @"Dạng TrollPad"; key = kKbTopKey; act = @selector(kbTopChanged:); break;
             case 2: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
             case 3: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
-            case 4: cell.textLabel.text = @"Ép hiện thanh gợi ý"; key = kKbForceKey; act = @selector(kbForceChanged:); break;
+            case 4: cell.textLabel.text = @"Bảng đè lên bàn phím"; key = kClipOverKey; act = @selector(clipOverChanged:); break;
             case 5: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
             default: cell.textLabel.text = @"Lưu cả hình ảnh"; key = kClipImgKey; act = @selector(clipImgChanged:); break;
         }
@@ -1982,12 +1981,10 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)clipChanged:(UISwitch *)sw { [self setClip:YES on:sw.isOn]; }
 
-- (void)kbForceChanged:(UISwitch *)sw {
-    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kKbForceKey];
-    gKbForce = sw.isOn;
-    // Nap lai ban phim dang mo de ap dung ngay
-    [UIApplication.sharedApplication sendAction:@selector(reloadInputViews) to:nil from:nil forEvent:nil];
-    KbBarRefreshAll();
+- (void)clipOverChanged:(UISwitch *)sw {
+    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kClipOverKey];
+    gClipOver = sw.isOn;
+    ClipHide(NO, nil);
 }
 
 - (void)copyLogChanged:(UISwitch *)sw { [self setClip:NO on:sw.isOn]; }
@@ -3355,135 +3352,6 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     [dock bringSubviewToFront:bar];
 }
 
-// =====================================================================================
-// EP HIEN THANH GOI Y (QuickType) / TU GOI Y
-// Nhieu app tat autocorrect / prediction nen iOS khong ve hang goi y -> Dang TrollPad khong co cho de gan nut.
-// Ep cac thuoc tinh traits ve "Yes" (tru o mat khau, so/dien thoai/email/URL, o username/OTP de khong sua nham).
-// =====================================================================================
-static BOOL KbForceTypeOK(long long kt) {
-    switch (kt) {
-        case UIKeyboardTypeDefault:
-        case UIKeyboardTypeASCIICapable:
-        case UIKeyboardTypeNumbersAndPunctuation:
-        case UIKeyboardTypeTwitter:
-        case UIKeyboardTypeWebSearch:
-            return YES;
-        default:
-            return NO;
-    }
-}
-
-static BOOL KbForceTextOK(id ct) {
-    if (![ct isKindOfClass:NSString.class] || ![(NSString *)ct length]) return YES;
-    static NSSet *bad;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        bad = [NSSet setWithObjects:@"username", @"password", @"newPassword", @"oneTimeCode", @"emailAddress", @"URL", nil];
-    });
-    return ![bad containsObject:ct];
-}
-
-// t: UITextField / UITextView / UITextInputTraits / WKContentView (chi doc thuoc tinh qua runtime, khong phu thuoc lop)
-static BOOL KbForceAllowed(id t) {
-    if (!gKbForce || !t) return NO;
-    SEL sSec = @selector(isSecureTextEntry), sKt = @selector(keyboardType), sCt = @selector(textContentType);
-    if ([t respondsToSelector:sSec] && ((BOOL (*)(id, SEL))objc_msgSend)(t, sSec)) return NO;
-    if ([t respondsToSelector:sKt] && !KbForceTypeOK(((long long (*)(id, SEL))objc_msgSend)(t, sKt))) return NO;
-    if ([t respondsToSelector:sCt] && !KbForceTextOK(((id (*)(id, SEL))objc_msgSend)(t, sCt))) return NO;
-    return YES;
-}
-
-static void KbForceHook(Class c, SEL s, IMP n, IMP *o) {
-    if (!c || !s || !n || !o || !class_getInstanceMethod(c, s)) return;
-    MSHookMessageEx(c, s, n, o);
-}
-
-// Bo 3 ham thay the (autocorrectionType / spellCheckingType / predictionType) cho moi lop, moi lop co con tro goc rieng.
-// Gia tri "Yes" cua ca 3 enum deu bang 2.
-#define KB_FORCE_SET(P) \
-static long long (*orig_##P##_ac)(id, SEL); \
-static long long new_##P##_ac(id self, SEL _cmd) { \
-    long long r = orig_##P##_ac ? orig_##P##_ac(self, _cmd) : 0; \
-    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
-} \
-static long long (*orig_##P##_sp)(id, SEL); \
-static long long new_##P##_sp(id self, SEL _cmd) { \
-    long long r = orig_##P##_sp ? orig_##P##_sp(self, _cmd) : 0; \
-    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
-} \
-static long long (*orig_##P##_pr)(id, SEL); \
-static long long new_##P##_pr(id self, SEL _cmd) { \
-    long long r = orig_##P##_pr ? orig_##P##_pr(self, _cmd) : 0; \
-    return (r != 2 && KbForceAllowed(self)) ? 2 : r; \
-} \
-static void KbForceHookSet_##P(Class c) { \
-    KbForceHook(c, @selector(autocorrectionType), (IMP)new_##P##_ac, (IMP *)&orig_##P##_ac); \
-    KbForceHook(c, @selector(spellCheckingType),  (IMP)new_##P##_sp, (IMP *)&orig_##P##_sp); \
-    KbForceHook(c, NSSelectorFromString(@"predictionType"), (IMP)new_##P##_pr, (IMP *)&orig_##P##_pr); \
-}
-
-KB_FORCE_SET(tr)   // UITextInputTraits (doi tuong traits ma UIKeyboardImpl doc)
-KB_FORCE_SET(wk)   // WKContentView (o nhap trong webview)
-
-// Tuy chon "Du doan" toan he thong (Cai dat > Chung > Ban phim > Du doan): ep bat khi tinh nang dang bat
-static BOOL (*orig_prefBool)(id, SEL, id);
-static BOOL new_prefBool(id self, SEL _cmd, id key) {
-    BOOL r = orig_prefBool ? orig_prefBool(self, _cmd, key) : NO;
-    if (!r && gKbForce && [key isKindOfClass:NSString.class] && [(NSString *)key isEqualToString:@"KeyboardPrediction"]) return YES;
-    return r;
-}
-
-// An toan khi goi nhieu lan: moi nhom chi hook mot lan, lop nap muon (WebKit) se duoc thu lai khi ban phim hien
-static void KbForceInstall(void) {
-    static BOOL doneTr, doneWk, donePref;
-    if (!doneTr) {
-        Class c = NSClassFromString(@"UITextInputTraits");
-        if (c) { doneTr = YES; KbForceHookSet_tr(c); }
-    }
-    if (!doneWk) {
-        Class c = NSClassFromString(@"WKContentView");
-        if (c) { doneWk = YES; KbForceHookSet_wk(c); }
-    }
-    if (!donePref) {
-        Class c = NSClassFromString(@"UIKeyboardPreferencesController");
-        SEL s = NSSelectorFromString(@"boolForPreferenceKey:");
-        if (c) {
-            donePref = YES;
-            KbForceHook(c, s, (IMP)new_prefBool, (IMP *)&orig_prefBool);
-        }
-    }
-}
-
-%hook UITextField
-- (UITextAutocorrectionType)autocorrectionType {
-    UITextAutocorrectionType r = %orig;
-    return (r != UITextAutocorrectionTypeYes && KbForceAllowed(self)) ? UITextAutocorrectionTypeYes : r;
-}
-- (UITextSpellCheckingType)spellCheckingType {
-    UITextSpellCheckingType r = %orig;
-    return (r != UITextSpellCheckingTypeYes && KbForceAllowed(self)) ? UITextSpellCheckingTypeYes : r;
-}
-- (UITextPredictionType)predictionType {
-    UITextPredictionType r = %orig;
-    return (r != UITextPredictionTypeYes && KbForceAllowed(self)) ? UITextPredictionTypeYes : r;
-}
-%end
-
-%hook UITextView
-- (UITextAutocorrectionType)autocorrectionType {
-    UITextAutocorrectionType r = %orig;
-    return (r != UITextAutocorrectionTypeYes && KbForceAllowed(self)) ? UITextAutocorrectionTypeYes : r;
-}
-- (UITextSpellCheckingType)spellCheckingType {
-    UITextSpellCheckingType r = %orig;
-    return (r != UITextSpellCheckingTypeYes && KbForceAllowed(self)) ? UITextSpellCheckingTypeYes : r;
-}
-- (UITextPredictionType)predictionType {
-    UITextPredictionType r = %orig;
-    return (r != UITextPredictionTypeYes && KbForceAllowed(self)) ? UITextPredictionTypeYes : r;
-}
-%end
-
 // ---- Dang TrollPad: Hoan tac/Lam lai/Dan ben trai, B/I/U ben phai hang goi y tu (nhu anh mau) ----
 KEY(kKbTopL) KEY(kKbTopR) KEY(kKbTopOrig) KEY(kKbTopTry)
 static NSHashTable *gTops;
@@ -3723,7 +3591,6 @@ static void new_dockLayout(id self, SEL _cmd) {
     if (orig_dockLayout) orig_dockLayout(self, _cmd);
     @try {
         UIView *dock = (UIView *)self;
-        KbForceInstall();   // lop nap muon (WebKit...) duoc hook ngay khi ban phim hien
         if (!gDocks) gDocks = [NSHashTable weakObjectsHashTable];
         [gDocks addObject:dock];
         CGFloat clipX = KbClipPlace(dock);
@@ -6274,7 +6141,7 @@ static void NotifyPrevCrash(int attempt) {
         NSString *bp = NSBundle.mainBundle.bundlePath;
         if (!bp || [bp.pathExtension isEqualToString:@"appex"]) return;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
-                                                                 kClipKey: @YES, kCopyLogKey: @NO, kKbForceKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
+                                                                 kClipKey: @YES, kCopyLogKey: @NO, kClipOverKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
                                                                  kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
         InstallSignals();
         InstallEH(0);
@@ -6284,7 +6151,6 @@ static void NotifyPrevCrash(int attempt) {
         %init;
         %init(AACContents);
         InstallDockBar();
-        KbForceInstall();
         KbInstallObservers();
         // An thanh trang thai / Home: cai som (vong lap dau) roi ap dung lai khi cua so da hien
         dispatch_async(dispatch_get_main_queue(), ^{ @try { AACApplySystemBars(); } @catch (__unused id x) {} });
