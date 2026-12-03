@@ -24,7 +24,6 @@ static NSString *const kKbTopKey   = @"AccentColorAll_KbTopMode";
 static NSString *const kKeepAliveKey = @"AccentColorAll_KeepAlive";
 static NSString *const kClipKey      = @"AccentColorAll_Clipboard";      // Kayoko
 static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";        // CopyLog
-static NSString *const kForceSugKey  = @"AccentColorAll_ForceSuggest";      // ep hien thanh goi y
 static NSString *const kClipAutoKey  = @"AccentColorAll_ClipAutoPaste";
 static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
@@ -85,7 +84,7 @@ static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
 static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
 static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
 static const BOOL  gClipOver = YES;                         // bang luon de len ban phim
-static BOOL        gForceSug;                               // ep hien thanh goi y / tu goi y
+static const BOOL  gForceSug = YES;                         // ep hien thanh goi y / tu goi y: luon bat
 static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
 static __thread BOOL gTintBypass;
 
@@ -322,7 +321,6 @@ static void RefreshCache(void) {
     gClipOn = [d boolForKey:kClipKey];
     gCopyLogOn = [d boolForKey:kCopyLogKey];
     if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }   // chi 1 trong 2
-    gForceSug = [d boolForKey:kForceSugKey];
     gClipAutoPaste = [d boolForKey:kClipAutoKey];
     gClipSaveImg = [d boolForKey:kClipImgKey];
     gBgDeclare = [d boolForKey:kBgDeclareKey];
@@ -1900,14 +1898,14 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 1) return 8;
+    if (s == 1) return 7;
     if (s == 2) return 4;
     return PeekCrash().length ? 3 : 2;
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? @"Hành vi" : (s == 1 ? @"Bàn phím" : @"Màu nhấn"); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 2) return nil;
-    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý. Ép hiện thanh gợi ý bật gợi ý từ cho cả app đã tắt (trừ ô mật khẩu, email, URL, số).\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu." : nil;
+    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -1949,7 +1947,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     }
     if (ip.section == 1) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        if (ip.row == 7) {
+        if (ip.row == 6) {
             cell.textLabel.text = @"Xoá lịch sử bảng tạm…";
             cell.textLabel.textColor = UIColor.systemRedColor;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -1961,10 +1959,9 @@ static BOOL HostDeclaresAudioRaw(void) {
         switch (ip.row) {
             case 0: cell.textLabel.text = @"Thanh phím tắt"; break;
             case 1: cell.textLabel.text = @"Dạng TrollPad"; key = kKbTopKey; act = @selector(kbTopChanged:); break;
-            case 2: cell.textLabel.text = @"Ép hiện thanh gợi ý"; key = kForceSugKey; act = @selector(forceSugChanged:); break;
-            case 3: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
-            case 4: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
-            case 5: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
+            case 2: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
+            case 3: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
+            case 4: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
             default: cell.textLabel.text = @"Lưu cả hình ảnh"; key = kClipImgKey; act = @selector(clipImgChanged:); break;
         }
         ks.on = [d boolForKey:key];
@@ -1996,7 +1993,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section == 1 && ip.row == 7) { [self confirmClipClear]; return; }
+    if (ip.section == 1 && ip.row == 6) { [self confirmClipClear]; return; }
     if (ip.section != 0) return;
     if (ip.row == 1) [self pickColor];
     else if (ip.row == 2) [self showCrash];
@@ -2049,25 +2046,11 @@ static BOOL HostDeclaresAudioRaw(void) {
     }
     ClipHide(NO, nil);
     KbBarRefreshAll();
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1], [NSIndexPath indexPathForRow:4 inSection:1]]
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:2 inSection:1], [NSIndexPath indexPathForRow:3 inSection:1]]
                           withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)clipChanged:(UISwitch *)sw { [self setClip:YES on:sw.isOn]; }
-
-- (void)forceSugChanged:(UISwitch *)sw {
-    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kForceSugKey];
-    gForceSug = sw.isOn;
-    AACInstallForceSuggest();
-    KbBarRefreshAll();
-    // Nap lai ban phim dang mo de thanh goi y hien/an ngay, roi dat lai TrollPad
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            [UIApplication.sharedApplication sendAction:@selector(reloadInputViews) to:nil from:nil forEvent:nil];
-        } @catch (__unused id x) {}
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ KbBarRefreshAll(); });
-}
 
 - (void)copyLogChanged:(UISwitch *)sw { [self setClip:NO on:sw.isOn]; }
 
@@ -5354,22 +5337,23 @@ static void IPATweaksReadImmortalizerPrefs(void);
     }
 }
 
-- (void)beginBackgroundAssertion {                                 // 0x5aef0 (+ blocks 0x5b054, 0x5b160)
+- (void)beginBackgroundAssertion {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return;
     UIBackgroundTaskIdentifier old = self.bgTask;
     __weak IPATweaksBackgroundKeepAliveService *weakSelf = self;
-    self.bgTask = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
+    __block UIBackgroundTaskIdentifier taskId = UIBackgroundTaskInvalid;
+    // Het gio nen: PHAI ket thuc tac vu ngay. Ban cu tao tac vu moi voi handler nil -> het gio iOS tu dong
+    // tat app (nguoi dung quay lai thay app bi nap lai). Neu am thanh nen that su duoc cap, timerFired se tao lai.
+    taskId = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
         IPATweaksBackgroundKeepAliveService *strongSelf = weakSelf;
-        if (strongSelf && strongSelf.isImmortalized) {
-            UIBackgroundTaskIdentifier fresh = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:nil];
-            UIBackgroundTaskIdentifier prev = strongSelf.bgTask;
-            strongSelf.bgTask = fresh;
-            if (prev && prev != UIBackgroundTaskInvalid) [app endBackgroundTask:prev];
-            dispatch_async(dispatch_get_main_queue(), ^{ [strongSelf beginBackgroundAssertion]; });
-        }
+        UIBackgroundTaskIdentifier t = taskId;
+        taskId = UIBackgroundTaskInvalid;
+        if (strongSelf && strongSelf.bgTask == t) strongSelf.bgTask = UIBackgroundTaskInvalid;
+        if (t != UIBackgroundTaskInvalid) [UIApplication.sharedApplication endBackgroundTask:t];
     }];
-    if (old && old != UIBackgroundTaskInvalid) [app endBackgroundTask:old];
+    self.bgTask = taskId;
+    if (old && old != UIBackgroundTaskInvalid && old != taskId) [app endBackgroundTask:old];
 }
 
 - (void)endBackgroundAssertion {                                   // 0x5b170
@@ -6251,7 +6235,7 @@ static void NotifyPrevCrash(int attempt) {
         NSString *bp = NSBundle.mainBundle.bundlePath;
         if (!bp || [bp.pathExtension isEqualToString:@"appex"]) return;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
-                                                                 kClipKey: @YES, kCopyLogKey: @NO, kForceSugKey: @YES, kClipAutoKey: @YES, kClipImgKey: @YES,
+                                                                 kClipKey: @YES, kCopyLogKey: @NO, kClipAutoKey: @YES, kClipImgKey: @YES,
                                                                  kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
         InstallSignals();
         InstallEH(0);
