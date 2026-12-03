@@ -350,8 +350,12 @@ static NSDictionary *AACLangEnglish(void) {
         @"Chuỗi cần dịch: %lu · đã dịch: %lu": @"Strings to translate: %lu · translated: %lu",
         @"Bộ nhớ dịch: %lu chuỗi · nhập tay: %lu": @"Translation memory: %lu strings · imported: %lu",
         @"Đang dịch %lu chuỗi ở nền. Văn bản sẽ tự đổi sang tiếng Việt khi có bản dịch.": @"Translating %lu strings in the background. Text will switch to Vietnamese when translations arrive.",
-        @"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn một dylib để dịch trước.": @"All foreign text mode: strings are translated as they appear on screen. Choose a dylib to pre-translate its strings.",
+        @"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn các dylib để dịch trước.": @"All foreign text mode: strings are translated as they appear on screen. Choose a dylib to pre-translate its strings.",
         @"Không tìm thấy chuỗi ngoại ngữ nào của dylib này. Hãy kiểm tra dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found for this dylib. Check that it is injected into the app, or choose “All foreign text”.",
+        @"Chưa thấy dylib nào đang chạy trong ứng dụng": @"None of the selected dylibs is running in the app",
+        @"Dylib đã nạp: %lu/%lu · chuỗi cần dịch: %lu · đã dịch: %lu": @"Loaded dylibs: %lu/%lu · strings to translate: %lu · translated: %lu",
+        @"Không tìm thấy chuỗi ngoại ngữ nào của các dylib đã chọn. Hãy kiểm tra các dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found for the selected dylibs. Check that they are injected into the app, or choose “All foreign text”.",
+        @"Chạm để chọn hoặc bỏ chọn nhiều dylib đã được tiêm cùng ứng dụng. Chỉ chữ của các dylib đã chọn mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả chữ ngoại ngữ” nếu không tìm thấy chữ của dylib.": @"Tap to select or deselect several dylibs injected into the app. Only the selected dylibs' text is translated; posts and messages stay unchanged. Choose “All foreign text” if a dylib's text is not found.",
         @"Đã nhập": @"Imported",
         @"Đã nhập %lu bản dịch.": @"Imported %lu translations.",
         @"Tệp không chứa cặp chữ gốc – bản dịch hợp lệ (.json hoặc .strings).": @"The file has no valid source – translation pairs (.json or .strings).",
@@ -609,6 +613,7 @@ static void AACInstallForceSuggest(void) {
 
 static NSString *const kExtOnKey    = @"AccentColorAll_ExtTransOn";
 static NSString *const kExtDylibKey = @"AccentColorAll_ExtTransDylib";
+static NSString *const kExtDylibsKey = @"AccentColorAll_ExtTransDylibs";
 
 #if __LP64__
 typedef struct mach_header_64 AACExtMH;
@@ -617,7 +622,9 @@ typedef struct mach_header AACExtMH;
 #endif
 
 static BOOL gExtOn;
-static NSString *gExtDylib;
+static NSArray<NSString *> *gExtDylibs;
+static NSSet<NSString *> *gExtDylibKeys;
+static NSMutableSet<NSString *> *gExtFoundNames;
 static NSMutableDictionary *gExtCache;
 static NSMutableDictionary *gExtUser;
 static NSMutableSet *gExtSet;
@@ -628,7 +635,7 @@ static NSMutableSet *gExtMiss;
 static NSMutableArray<NSString *> *gExtQueue;
 static NSMutableSet *gExtQueued;
 static NSMutableDictionary *gExtFailed;
-static BOOL gExtBusy, gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked, gExtFound;
+static BOOL gExtBusy, gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked;
 static uint32_t gExtScanCount;
 
 static id AACExtLock(void) {
@@ -757,7 +764,7 @@ static BOOL AACExtNeeds(NSString *s) {
     if (!gExtLatinOn || s.length > 600) return NO;
     @synchronized (AACExtLock()) {
         if (gExtUser[s]) return YES;
-        if (!gExtDylib.length) return NO;
+        if (!gExtDylibs.count) return NO;
         AACExtEnsureScan();
         return [gExtSet containsObject:s];
     }
@@ -848,7 +855,7 @@ static NSRegularExpression *AACExtMakeFmt(NSString *s, NSUInteger *outCount) {
 
 static void AACExtRebuildSub(void) {
     NSMutableSet *all = [NSMutableSet set];
-    if (gExtDylib.length) {
+    if (gExtDylibs.count) {
         for (NSString *s in gExtSet) {
             if (s.length >= 2 && [s rangeOfString:@"%"].location == NSNotFound && AACExtHasForeign(s)) [all addObject:s];
         }
@@ -856,7 +863,7 @@ static void AACExtRebuildSub(void) {
     for (NSString *k in gExtUser) {
         if (k.length >= 2 && AACExtHasForeign(k)) [all addObject:k];
     }
-    gExtLatinOn = gExtDylib.length > 0 || gExtUser.count > 0;
+    gExtLatinOn = gExtDylibs.count > 0 || gExtUser.count > 0;
     gExtSub = [all.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         if (a.length != b.length) return a.length > b.length ? NSOrderedAscending : NSOrderedDescending;
         return [a compare:b];
@@ -899,39 +906,42 @@ static void AACExtScanImage(const AACExtMH *mh, NSMutableSet *out) {
     }
 }
 
-// gọi khi đang giữ khoá
+// gọi khi đang giữ khoá. Quét lần lượt mọi dylib đã chọn (kể cả dylib nạp muộn).
 static void AACExtEnsureScan(void) {
-    if (!gExtDylib.length || gExtFound) return;
+    if (!gExtDylibKeys.count || gExtFoundNames.count >= gExtDylibKeys.count) return;
     uint32_t c = _dyld_image_count();
     if (c == gExtScanCount) return;
     gExtScanCount = c;
+    BOOL added = NO;
     for (uint32_t i = 0; i < c; i++) {
         const char *nm = _dyld_get_image_name(i);
         if (!nm) continue;
-        NSString *p = [NSString stringWithUTF8String:nm];
-        if (!p.length || [p.lastPathComponent caseInsensitiveCompare:gExtDylib] != NSOrderedSame) continue;
+        NSString *full = [NSString stringWithUTF8String:nm];
+        NSString *key = full.lastPathComponent.lowercaseString;
+        if (!key.length || ![gExtDylibKeys containsObject:key] || [gExtFoundNames containsObject:key]) continue;
         const void *hdr = _dyld_get_image_header(i);
         if (!hdr) continue;
         NSMutableSet *out = [NSMutableSet set];
         AACExtScanImage((const AACExtMH *)hdr, out);
-        gExtFound = YES;
-        [gExtSet setSet:out];
-        [gExtFmt removeAllObjects];
-        for (NSString *s in out) {
+        [gExtFoundNames addObject:key];
+        for (NSString *str in out) {
+            if ([gExtSet containsObject:str]) continue;
+            [gExtSet addObject:str];
             NSUInteger n = 0;
-            NSRegularExpression *re = AACExtMakeFmt(s, &n);
-            if (re) [gExtFmt addObject:@{ @"src": s, @"re": re, @"n": @(n) }];
+            NSRegularExpression *re = AACExtMakeFmt(str, &n);
+            if (re) [gExtFmt addObject:@{ @"src": str, @"re": re, @"n": @(n) }];
         }
-        [gExtFmt sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            NSUInteger la = [a[@"src"] length], lb = [b[@"src"] length];
-            if (la != lb) return la > lb ? NSOrderedAscending : NSOrderedDescending;
-            return NSOrderedSame;
-        }];
-        AACExtRebuildSub();
-        [gExtMemo removeAllObjects];
-        [gExtMiss removeAllObjects];
-        break;
+        added = YES;
     }
+    if (!added) return;
+    [gExtFmt sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+        NSUInteger la = [x[@"src"] length], lb = [y[@"src"] length];
+        if (la != lb) return la > lb ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    AACExtRebuildSub();
+    [gExtMemo removeAllObjects];
+    [gExtMiss removeAllObjects];
 }
 
 static void AACExtKick(void);
@@ -1058,7 +1068,7 @@ static NSString *AACExtResolve(NSString *s) {
         if (memo) return memo;
         if ([gExtMiss containsObject:s]) return nil;
         AACExtEnsureScan();
-        BOOL dm = gExtDylib.length > 0;
+        BOOL dm = gExtDylibs.count > 0;
         NSString *r = nil;
         if (dm) {
             if ([gExtSet containsObject:s]) {
@@ -1151,6 +1161,13 @@ AAC_EXT_H1(cfgSub)
 AAC_EXT_H1(cfgAttr)
 AAC_EXT_H1(layerStr)
 
+AAC_EXT_H1(alertTitle)
+AAC_EXT_H1(actTitle)
+AAC_EXT_H1(navPrompt)
+AAC_EXT_H1(searchPh)
+AAC_EXT_H1(tabItemTitle)
+AAC_EXT_H1(barBtnTitle)
+
 static IMP orig_ext_tvText;
 static void new_ext_tvText(id self, SEL _cmd, id a) {
     BOOL ed = [self isKindOfClass:UITextView.class] && ((UITextView *)self).isEditable;
@@ -1190,9 +1207,56 @@ static id new_ext_uiMenu(id self, SEL _cmd, id title, id image, id ident, NSUInt
     return orig_ext_uiMenu ? ((id (*)(id, SEL, id, id, id, NSUInteger, id))orig_ext_uiMenu)(self, _cmd, r, image, ident, opts, children) : nil;
 }
 
+static IMP orig_ext_uiMenu2;
+static id new_ext_uiMenu2(id self, SEL _cmd, id title, id children) {
+    id r = AACExtArg(title);
+    return orig_ext_uiMenu2 ? ((id (*)(id, SEL, id, id))orig_ext_uiMenu2)(self, _cmd, r, children) : nil;
+}
+
+static IMP orig_ext_ctxAct;
+static id new_ext_ctxAct(id self, SEL _cmd, NSInteger style, id title, id handler) {
+    id r = AACExtArg(title);
+    return orig_ext_ctxAct ? ((id (*)(id, SEL, NSInteger, id, id))orig_ext_ctxAct)(self, _cmd, style, r, handler) : nil;
+}
+
+static IMP orig_ext_barBtnInit;
+static id new_ext_barBtnInit(id self, SEL _cmd, id title, NSInteger style, id target, SEL action) {
+    id r = AACExtArg(title);
+    return orig_ext_barBtnInit ? ((id (*)(id, SEL, id, NSInteger, id, SEL))orig_ext_barBtnInit)(self, _cmd, r, style, target, action) : self;
+}
+
+static IMP orig_ext_tabInit1;
+static id new_ext_tabInit1(id self, SEL _cmd, id title, id image, NSInteger tag) {
+    id r = AACExtArg(title);
+    return orig_ext_tabInit1 ? ((id (*)(id, SEL, id, id, NSInteger))orig_ext_tabInit1)(self, _cmd, r, image, tag) : self;
+}
+
+static IMP orig_ext_tabInit2;
+static id new_ext_tabInit2(id self, SEL _cmd, id title, id image, id selImage) {
+    id r = AACExtArg(title);
+    return orig_ext_tabInit2 ? ((id (*)(id, SEL, id, id, id))orig_ext_tabInit2)(self, _cmd, r, image, selImage) : self;
+}
+
+static IMP orig_ext_navInit;
+static id new_ext_navInit(id self, SEL _cmd, id title) {
+    id r = AACExtArg(title);
+    return orig_ext_navInit ? ((id (*)(id, SEL, id))orig_ext_navInit)(self, _cmd, r) : self;
+}
+
 static void AACExtHookI(const char *cls, SEL s, IMP n, IMP *o) {
     Class c = objc_getClass(cls);
     if (!c || !class_getInstanceMethod(c, s)) return;
+    MSHookMessageEx(c, s, n, o);
+}
+
+static void AACExtHookOwn(const char *cls, SEL s, IMP n, IMP *o) {
+    Class c = objc_getClass(cls);
+    if (!c) return;
+    Method m = class_getInstanceMethod(c, s);
+    if (!m) return;
+    Class sc = class_getSuperclass(c);
+    Method sm = sc ? class_getInstanceMethod(sc, s) : NULL;
+    if (sm && method_getImplementation(sm) == method_getImplementation(m)) return;
     MSHookMessageEx(c, s, n, o);
 }
 
@@ -1230,6 +1294,18 @@ static void AACExtInstallHooks(void) {
     AACExtHookC("UIAlertController", @selector(alertControllerWithTitle:message:preferredStyle:), (IMP)new_ext_alertCtl, &orig_ext_alertCtl);
     AACExtHookC("UIAction", @selector(actionWithTitle:image:identifier:handler:), (IMP)new_ext_uiAction, &orig_ext_uiAction);
     AACExtHookC("UIMenu", @selector(menuWithTitle:image:identifier:options:children:), (IMP)new_ext_uiMenu, &orig_ext_uiMenu);
+    AACExtHookC("UIMenu", @selector(menuWithTitle:children:), (IMP)new_ext_uiMenu2, &orig_ext_uiMenu2);
+    AACExtHookC("UIContextualAction", @selector(contextualActionWithStyle:title:handler:), (IMP)new_ext_ctxAct, &orig_ext_ctxAct);
+    AACExtHookI("UIAlertController", @selector(setTitle:), (IMP)new_ext_alertTitle, &orig_ext_alertTitle);
+    AACExtHookOwn("UIAction", @selector(setTitle:), (IMP)new_ext_actTitle, &orig_ext_actTitle);
+    AACExtHookI("UINavigationItem", @selector(setPrompt:), (IMP)new_ext_navPrompt, &orig_ext_navPrompt);
+    AACExtHookI("UISearchBar", @selector(setPlaceholder:), (IMP)new_ext_searchPh, &orig_ext_searchPh);
+    AACExtHookOwn("UITabBarItem", @selector(setTitle:), (IMP)new_ext_tabItemTitle, &orig_ext_tabItemTitle);
+    AACExtHookOwn("UIBarButtonItem", @selector(setTitle:), (IMP)new_ext_barBtnTitle, &orig_ext_barBtnTitle);
+    AACExtHookI("UIBarButtonItem", @selector(initWithTitle:style:target:action:), (IMP)new_ext_barBtnInit, &orig_ext_barBtnInit);
+    AACExtHookI("UITabBarItem", @selector(initWithTitle:image:tag:), (IMP)new_ext_tabInit1, &orig_ext_tabInit1);
+    AACExtHookI("UITabBarItem", @selector(initWithTitle:image:selectedImage:), (IMP)new_ext_tabInit2, &orig_ext_tabInit2);
+    AACExtHookI("UINavigationItem", @selector(initWithTitle:), (IMP)new_ext_navInit, &orig_ext_navInit);
 }
 
 // ---------------------------------------------------------------- làm mới giao diện
@@ -1278,6 +1354,10 @@ static void AACExtRefreshView(UIView *v, int depth) {
         UITextField *tf = (UITextField *)v;
         NSString *ph = tf.placeholder;
         if (ph.length && AACExtNeeds(ph) && !tf.isFirstResponder) tf.placeholder = ph;
+    } else if ([v isKindOfClass:UISearchBar.class]) {
+        UISearchBar *sb = (UISearchBar *)v;
+        NSString *ph = sb.placeholder;
+        if (ph.length && AACExtNeeds(ph) && !sb.isFirstResponder) sb.placeholder = ph;
     } else if ([v isKindOfClass:UISegmentedControl.class]) {
         UISegmentedControl *sc = (UISegmentedControl *)v;
         for (NSUInteger i = 0; i < sc.numberOfSegments; i++) {
@@ -1342,7 +1422,7 @@ static void AACExtScheduleRefresh(void) {
 
 static void AACExtReload(void) {
     @synchronized (AACExtLock()) {
-        gExtFound = NO;
+        [gExtFoundNames removeAllObjects];
         gExtScanCount = 0;
         [gExtSet removeAllObjects];
         [gExtFmt removeAllObjects];
@@ -1362,13 +1442,32 @@ static void AACExtSetEnabled(BOOL on) {
     }
 }
 
-static void AACExtSetDylib(NSString *name) {
+static void AACExtSetDylibs(NSArray<NSString *> *names) {
+    NSMutableArray<NSString *> *clean = [NSMutableArray array];
+    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    for (id n in names) {
+        if (![n isKindOfClass:NSString.class] || ![(NSString *)n length]) continue;
+        NSString *k = [(NSString *)n lowercaseString];
+        if ([keys containsObject:k]) continue;
+        [keys addObject:k];
+        [clean addObject:[(NSString *)n copy]];
+    }
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if (name.length) [d setObject:name forKey:kExtDylibKey];
-    else [d removeObjectForKey:kExtDylibKey];
-    @synchronized (AACExtLock()) { gExtDylib = name.length ? [name copy] : nil; }
+    if (clean.count) [d setObject:clean forKey:kExtDylibsKey];
+    else [d removeObjectForKey:kExtDylibsKey];
+    [d removeObjectForKey:kExtDylibKey];
+    @synchronized (AACExtLock()) {
+        gExtDylibs = clean.count ? [clean copy] : nil;
+        gExtDylibKeys = clean.count ? [keys copy] : nil;
+    }
     AACExtReload();
     if (gExtOn) AACExtScheduleRefresh();
+}
+
+static BOOL AACExtIsSelected(NSString *name) {
+    if (!name.length) return NO;
+    NSString *k = name.lowercaseString;
+    @synchronized (AACExtLock()) { return [gExtDylibKeys containsObject:k]; }
 }
 
 static BOOL AACExtSystemPath(NSString *p) {
@@ -1407,14 +1506,15 @@ static NSArray<NSDictionary *> *AACExtImages(void) {
 
 static NSString *AACExtStatus(void) {
     @synchronized (AACExtLock()) {
-        if (gExtDylib.length) {
+        if (gExtDylibs.count) {
             AACExtEnsureScan();
-            if (!gExtFound) return AACL(@"Chưa thấy dylib này đang chạy trong ứng dụng");
+            if (!gExtFoundNames.count) return AACL(@"Chưa thấy dylib nào đang chạy trong ứng dụng");
             NSUInteger done = 0;
-            for (NSString *s in gExtSet) {
-                if (gExtUser[s] || gExtCache[s]) done++;
+            for (NSString *str in gExtSet) {
+                if (gExtUser[str] || gExtCache[str]) done++;
             }
-            return [NSString stringWithFormat:AACL(@"Chuỗi cần dịch: %lu · đã dịch: %lu"),
+            return [NSString stringWithFormat:AACL(@"Dylib đã nạp: %lu/%lu · chuỗi cần dịch: %lu · đã dịch: %lu"),
+                    (unsigned long)gExtFoundNames.count, (unsigned long)gExtDylibKeys.count,
                     (unsigned long)gExtSet.count, (unsigned long)done];
         }
         return [NSString stringWithFormat:AACL(@"Bộ nhớ dịch: %lu chuỗi · nhập tay: %lu"),
@@ -1491,8 +1591,26 @@ static void AACExtInit(void) {
     gExtQueue = [NSMutableArray array];
     gExtQueued = [NSMutableSet set];
     gExtFailed = [NSMutableDictionary dictionary];
-    NSString *dn = [d stringForKey:kExtDylibKey];
-    gExtDylib = dn.length ? dn : nil;
+    gExtFoundNames = [NSMutableSet set];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    id saved = [d objectForKey:kExtDylibsKey];
+    if ([saved isKindOfClass:NSArray.class]) {
+        for (id n in (NSArray *)saved) {
+            if ([n isKindOfClass:NSString.class] && [(NSString *)n length]) [names addObject:n];
+        }
+    }
+    NSString *oldName = [d stringForKey:kExtDylibKey];
+    if (!names.count && oldName.length) [names addObject:oldName];
+    NSMutableSet<NSString *> *keySet = [NSMutableSet set];
+    NSMutableArray<NSString *> *uniq = [NSMutableArray array];
+    for (NSString *n in names) {
+        NSString *k = n.lowercaseString;
+        if ([keySet containsObject:k]) continue;
+        [keySet addObject:k];
+        [uniq addObject:n];
+    }
+    gExtDylibs = uniq.count ? [uniq copy] : nil;
+    gExtDylibKeys = uniq.count ? [keySet copy] : nil;
     AACExtRebuildSub();
     gExtOn = [d boolForKey:kExtOnKey];
     if (gExtOn) AACExtInstallHooks();
@@ -3250,12 +3368,14 @@ static BOOL HostDeclaresAudioRaw(void) {
     [super viewWillAppear:animated];
     self.title = AACL(@"Dylib cần dịch");
     NSMutableArray<NSDictionary *> *a = [AACExtImages() mutableCopy];
-    if (gExtDylib.length) {
+    NSArray<NSString *> *sel = gExtDylibs;
+    NSUInteger ins = 0;
+    for (NSString *n in sel) {
         BOOL has = NO;
         for (NSDictionary *e in a) {
-            if ([e[@"name"] caseInsensitiveCompare:gExtDylib] == NSOrderedSame) { has = YES; break; }
+            if ([e[@"name"] caseInsensitiveCompare:n] == NSOrderedSame) { has = YES; break; }
         }
-        if (!has) [a insertObject:@{ @"name": gExtDylib, @"path": @"" } atIndex:0];
+        if (!has) { [a insertObject:@{ @"name": n, @"path": @"" } atIndex:ins]; ins++; }
     }
     self.imgs = a;
     [self.tableView reloadData];
@@ -3266,7 +3386,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 1 + (NSInteger)self.imgs.count; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return AACL(@"Chọn dylib đã được tiêm cùng ứng dụng. Chỉ chữ của dylib đó mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả” nếu không tìm thấy chữ của dylib.");
+    return AACL(@"Chạm để chọn hoặc bỏ chọn nhiều dylib đã được tiêm cùng ứng dụng. Chỉ chữ của các dylib đã chọn mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả chữ ngoại ngữ” nếu không tìm thấy chữ của dylib.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -3275,7 +3395,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     if (ip.row == 0) {
         c.textLabel.text = AACL(@"Tất cả chữ ngoại ngữ");
         c.detailTextLabel.text = AACL(@"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái, Ả Rập…) trong ứng dụng");
-        c.accessoryType = gExtDylib.length ? UITableViewCellAccessoryNone : UITableViewCellAccessoryCheckmark;
+        c.accessoryType = gExtDylibs.count ? UITableViewCellAccessoryNone : UITableViewCellAccessoryCheckmark;
         return c;
     }
     NSUInteger idx = (NSUInteger)(ip.row - 1);
@@ -3284,8 +3404,7 @@ static BOOL HostDeclaresAudioRaw(void) {
         NSString *path = e[@"path"];
         c.textLabel.text = e[@"name"];
         c.detailTextLabel.text = path.length ? path.stringByDeletingLastPathComponent.lastPathComponent : AACL(@"Chưa được nạp");
-        c.accessoryType = (gExtDylib.length && [e[@"name"] caseInsensitiveCompare:gExtDylib] == NSOrderedSame)
-            ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        c.accessoryType = AACExtIsSelected(e[@"name"]) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     }
     return c;
 }
@@ -3293,13 +3412,22 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.row == 0) {
-        AACExtSetDylib(nil);
+        AACExtSetDylibs(nil);
     } else {
         NSUInteger idx = (NSUInteger)(ip.row - 1);
         if (idx >= self.imgs.count) return;
-        AACExtSetDylib(self.imgs[idx][@"name"]);
+        NSString *name = self.imgs[idx][@"name"];
+        NSMutableArray<NSString *> *cur = [NSMutableArray array];
+        NSString *hit = nil;
+        for (NSString *n in gExtDylibs) {
+            [cur addObject:n];
+            if ([n caseInsensitiveCompare:name] == NSOrderedSame) hit = n;
+        }
+        if (hit) [cur removeObject:hit];
+        else [cur addObject:name];
+        AACExtSetDylibs(cur);
     }
-    [self.navigationController popViewControllerAnimated:YES];
+    [tv reloadData];
 }
 
 @end
@@ -3644,7 +3772,7 @@ static BOOL HostDeclaresAudioRaw(void) {
         c.accessoryView = sw;
     } else if (row == 1) {
         c.textLabel.text = AACL(@"Dylib cần dịch");
-        c.detailTextLabel.text = gExtDylib.length ? gExtDylib : AACL(@"Tất cả chữ ngoại ngữ");
+        c.detailTextLabel.text = gExtDylibs.count ? [gExtDylibs componentsJoinedByString:@", "] : AACL(@"Tất cả chữ ngoại ngữ");
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (row == 2) {
         c.textLabel.text = AACL(@"Dịch trước toàn bộ chuỗi");
@@ -3667,8 +3795,8 @@ static BOOL HostDeclaresAudioRaw(void) {
     } else if (row == 2) {
         NSUInteger n = AACExtPretranslate();
         NSString *msg;
-        if (!gExtDylib.length) msg = AACL(@"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn một dylib để dịch trước.");
-        else if (n == 0) msg = AACL(@"Không tìm thấy chuỗi ngoại ngữ nào của dylib này. Hãy kiểm tra dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.");
+        if (!gExtDylibs.count) msg = AACL(@"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn các dylib để dịch trước.");
+        else if (n == 0) msg = AACL(@"Không tìm thấy chuỗi ngoại ngữ nào của các dylib đã chọn. Hãy kiểm tra các dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.");
         else msg = [NSString stringWithFormat:AACL(@"Đang dịch %lu chuỗi ở nền. Văn bản sẽ tự đổi sang tiếng Việt khi có bản dịch."), (unsigned long)n];
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Dịch trước toàn bộ chuỗi") message:msg preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
