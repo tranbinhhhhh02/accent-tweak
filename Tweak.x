@@ -361,6 +361,14 @@ static NSDictionary *AACLangEnglish(void) {
         @"Tệp không chứa cặp chữ gốc – bản dịch hợp lệ (.json hoặc .strings).": @"The file has no valid source – translation pairs (.json or .strings).",
         @"Chữ ngoại ngữ do dylib khác hiển thị được Google Translate tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) rồi lưu trên thiết bị. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được. Một số màn hình cần mở lại để áp dụng.": @"Foreign text shown by other dylibs is language-detected and translated to Vietnamese (sentences start with a capital letter) with Google Translate, then stored on the device. Latin-script text (English, French…) is only translated when a specific dylib is chosen. Text drawn as images or by SwiftUI/Metal cannot be translated. Some screens need reopening to apply.",
         @"Chọn dylib đã được tiêm cùng ứng dụng. Chỉ chữ của dylib đó mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả” nếu không tìm thấy chữ của dylib.": @"Choose a dylib injected into the app. Only that dylib's text is translated; posts and messages stay unchanged. Choose “All” if the dylib's text is not found.",
+        @"Xuất file dịch": @"Export translation file",
+        @"Lưu bản dịch thành tệp .strings hoặc .json để chia sẻ hoặc nhập lại": @"Save translations as a .strings or .json file to share or import again",
+        @"Có %lu chuỗi đã dịch. Chọn định dạng tệp.": @"%lu strings translated. Choose a file format.",
+        @"Tệp .strings": @".strings file",
+        @"Tệp .json": @".json file",
+        @"Chưa có bản dịch nào để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc để chuỗi được dịch.": @"There are no translations to export yet. Run “Pre-translate all strings” or use the app for a while so strings get translated.",
+        @"Không xuất được": @"Export failed",
+        @"Không thể ghi tệp dịch.": @"The translation file could not be written.",
         };
     });
     return t;
@@ -637,6 +645,8 @@ static NSMutableSet *gExtQueued;
 static NSMutableDictionary *gExtFailed;
 static BOOL gExtBusy, gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked;
 static uint32_t gExtScanCount;
+static NSMapTable *gExtClsMemo;
+static __thread int gExtEditDepth;
 
 static id AACExtLock(void) {
     static NSObject *o;
@@ -729,7 +739,7 @@ static BOOL AACExtHasForeign(NSString *s) {
 // không phải tên hàm / đường dẫn / mã. Chữ tiếng Việt (có đ, ă, ơ, ư, dấu mở rộng) bị loại.
 static BOOL AACExtLatinPhrase(NSString *s) {
     NSUInteger n = s.length;
-    if (n < 3 || n > 300) return NO;
+    if (n < 3 || n > 600) return NO;
     NSCharacterSet *letters = NSCharacterSet.letterCharacterSet;
     NSUInteger nl = 0, sp = 0, up0 = 0;
     BOOL singleOK = YES;
@@ -737,7 +747,7 @@ static BOOL AACExtLatinPhrase(NSString *s) {
         unichar c = [s characterAtIndex:i];
         if (c < 0x20 && c != '\n') return NO;
         if (c == '_' || c == '\\' || c == '/' || c == '<' || c == '>' || c == '{' || c == '}' ||
-            c == '[' || c == ']' || c == '|' || c == '=' || c == ';' || c == '$' || c == '@' || c == '#') return NO;
+            c == '[' || c == ']' || c == '|' || c == '=' || c == ';' || c == '$' || (c == '@' && (i == 0 || [s characterAtIndex:i - 1] != '%')) || c == '#') return NO;
         if (c == ':' && i + 1 < n && [s characterAtIndex:i + 1] != ' ' && [s characterAtIndex:i + 1] != '\n') return NO;
         if (c == 0x0110 || c == 0x0111 || c == 0x0102 || c == 0x0103 || c == 0x01A0 || c == 0x01A1 ||
             c == 0x01AF || c == 0x01B0 || (c >= 0x1EA0 && c <= 0x1EF9)) return NO;
@@ -871,9 +881,9 @@ static void AACExtRebuildSub(void) {
 }
 
 static void AACExtAddString(NSString *s, NSMutableSet *out) {
-    if (!s || s.length < 1 || s.length > 400 || out.count >= 4000) return;
+    if (!s || s.length < 1 || s.length > 600 || out.count >= 9000) return;
     if (AACExtHasForeign(s)) [out addObject:s];
-    else if (out.count < 2500 && AACExtLatinPhrase(s)) [out addObject:s];
+    else if (out.count < 6000 && AACExtLatinPhrase(s)) [out addObject:s];
 }
 
 static void AACExtScanImage(const AACExtMH *mh, NSMutableSet *out) {
@@ -897,7 +907,7 @@ static void AACExtScanImage(const AACExtMH *mh, NSMutableSet *out) {
         while (i < n) {
             size_t j = i;
             while (j < n && us[j]) j++;
-            if (j > i && j - i <= 400) {
+            if (j > i && j - i <= 600) {
                 NSString *s = [[NSString alloc] initWithCharacters:(const unichar *)(us + i) length:(NSUInteger)(j - i)];
                 if (s) AACExtAddString(s, out);
             }
@@ -949,7 +959,7 @@ static void AACExtKick(void);
 static void AACExtEnqueue(NSString *s) {
     if (!s.length || s.length > 600) return;
     @synchronized (AACExtLock()) {
-        if (gExtUser[s] || gExtCache[s] || [gExtQueued containsObject:s] || gExtQueue.count >= 4000) return;
+        if (gExtUser[s] || gExtCache[s] || [gExtQueued containsObject:s] || gExtQueue.count >= 9000) return;
         NSNumber *f = gExtFailed[s];
         if (f && CFAbsoluteTimeGetCurrent() - f.doubleValue < 120) return;
         [gExtQueued addObject:s];
@@ -1119,11 +1129,151 @@ static NSAttributedString *AACExtTrAttr(NSAttributedString *a) {
     return [[NSAttributedString alloc] initWithString:t attributes:at];
 }
 
+// ---------------------------------------------------------------- cấu hình nội dung ô (UIListContentConfiguration)
+// Hàng bảng / tiêu đề nhóm / chân nhóm dùng UIListContentConfiguration không đi qua UILabel nên cần dịch riêng.
+
+static Class AACExtListCfgClass(void) {
+    static Class c;
+    static dispatch_once_t t;
+    dispatch_once(&t, ^{ c = NSClassFromString(@"UIListContentConfiguration"); });
+    return c;
+}
+
+static id AACExtTrConfig(id cfg) {
+    if (!gExtOn || !cfg) return cfg;
+    Class lc = AACExtListCfgClass();
+    if (!lc || ![cfg isKindOfClass:lc]) return cfg;
+    @try {
+        id cc = nil;
+        for (NSString *k in @[@"text", @"secondaryText"]) {
+            id t = [cfg valueForKey:k];
+            if ([t isKindOfClass:NSString.class] && AACExtNeeds(t)) {
+                NSString *r = AACExtTr(t);
+                if (r.length && ![r isEqualToString:t]) {
+                    if (!cc) cc = [cfg copy];
+                    [cc setValue:r forKey:k];
+                }
+            }
+        }
+        for (NSString *k in @[@"attributedText", @"secondaryAttributedText"]) {
+            id t = [cfg valueForKey:k];
+            if ([t isKindOfClass:NSAttributedString.class]) {
+                NSAttributedString *r = AACExtTrAttr((NSAttributedString *)t);
+                if (r && r != t) {
+                    if (!cc) cc = [cfg copy];
+                    [cc setValue:r forKey:k];
+                }
+            }
+        }
+        return cc ?: cfg;
+    } @catch (__unused id x) {
+        return cfg;
+    }
+}
+
+// ---------------------------------------------------------------- chữ thuộc giao diện của dylib đã chọn
+// Chữ hiển thị trong màn hình do một dylib đã chọn tạo ra (nhận biết qua lớp view / view controller /
+// dataSource thuộc ảnh Mach-O của dylib đó) được dịch kể cả khi chuỗi không nằm trong vùng chuỗi tĩnh
+// của dylib (chuỗi ghép động, đọc từ tệp cấu hình, chuỗi mã hoá...).
+
+static BOOL AACExtClassSelected(Class c) {
+    if (!c) return NO;
+    NSSet *keys = gExtDylibKeys;
+    if (!keys.count) return NO;
+    @synchronized (AACExtLock()) {
+        if (!gExtClsMemo) {
+            gExtClsMemo = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                                valueOptions:NSPointerFunctionsStrongMemory];
+        }
+        NSNumber *m = [gExtClsMemo objectForKey:(id)c];
+        if (m) return m.boolValue;
+        BOOL r = NO;
+        const char *img = class_getImageName(c);
+        if (img) {
+            NSString *key = [NSString stringWithUTF8String:img].lastPathComponent.lowercaseString;
+            r = key.length && [keys containsObject:key];
+        }
+        [gExtClsMemo setObject:@(r) forKey:(id)c];
+        return r;
+    }
+}
+
+static BOOL AACExtViewOwnedBySelected(UIView *v) {
+    if (!gExtDylibKeys.count) return NO;
+    UIResponder *r = v;
+    int depth = 0;
+    while (r && depth++ < 48) {
+        if (AACExtClassSelected(object_getClass(r))) return YES;
+        id ds = nil, dg = nil;
+        if ([r isKindOfClass:UITableView.class]) {
+            ds = ((UITableView *)r).dataSource;
+            dg = ((UITableView *)r).delegate;
+        } else if ([r isKindOfClass:UICollectionView.class]) {
+            ds = ((UICollectionView *)r).dataSource;
+            dg = ((UICollectionView *)r).delegate;
+        }
+        if (ds && AACExtClassSelected(object_getClass(ds))) return YES;
+        if (dg && AACExtClassSelected(object_getClass(dg))) return YES;
+        if ([r isKindOfClass:UIViewController.class]) return NO;
+        r = r.nextResponder;
+    }
+    return NO;
+}
+
+// gọi khi đang giữ khoá: chuỗi này là bản dịch do chính tính năng này tạo ra
+static BOOL AACExtIsOwnTranslation(NSString *s) {
+    static NSSet *vals;
+    static NSUInteger stamp = NSNotFound;
+    NSUInteger now = gExtCache.count * 100003u + gExtUser.count;
+    if (now != stamp) {
+        NSMutableSet *m = [NSMutableSet setWithArray:gExtCache.allValues];
+        [m addObjectsFromArray:gExtUser.allValues];
+        vals = m;
+        stamp = now;
+    }
+    return [vals containsObject:s];
+}
+
+// Dịch bắt buộc (chuỗi thuộc giao diện của dylib đã chọn). Trả nil nếu chưa có bản dịch (đã xếp hàng dịch).
+static NSString *AACExtResolveForced(NSString *s) {
+    if (!s.length || s.length > 600) return nil;
+    BOOL foreign = AACExtHasForeign(s);
+    if (!foreign && !AACExtLatinPhrase(s)) return nil;
+    if (AACExtOwnText(s)) return nil;
+    @synchronized (AACExtLock()) {
+        NSString *u = gExtUser[s];
+        if (u.length) return AACExtCap(u);
+        NSString *t = gExtCache[s];
+        if (t.length) return AACExtCap(t);
+        if (!foreign && AACExtIsOwnTranslation(s)) return nil;
+        AACExtEnqueue(s);
+    }
+    return nil;
+}
+
+// Dự phòng cho UILabel mà đường đặt chữ không đi qua các hook (ô bảng, tiêu đề nhóm, nhãn của dylib...).
+static void AACExtFixLabel(UILabel *lb) {
+    if (!gExtOn || !lb) return;
+    @try {
+        NSString *s = lb.text;
+        if (![s isKindOfClass:NSString.class] || !s.length || s.length > 600) return;
+        NSString *t = nil;
+        if (AACExtNeeds(s)) t = AACExtTr(s);
+        if ((!t.length || [t isEqualToString:s]) && gExtDylibKeys.count) {
+            if ((AACExtHasForeign(s) || AACExtLatinPhrase(s)) && AACExtViewOwnedBySelected(lb)) t = AACExtResolveForced(s);
+        }
+        if (!t.length || [t isEqualToString:s]) return;
+        NSAttributedString *a = lb.attributedText;
+        if (!a.length || [a.string containsString:@"\uFFFC"]) return;
+        lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
+    } @catch (__unused id x) {}
+}
+
 static id AACExtArg(id a) {
     if (!gExtOn || !a) return a;
     if ([a isKindOfClass:NSString.class]) return AACExtTr((NSString *)a);
     if ([a isKindOfClass:NSAttributedString.class]) return AACExtTrAttr((NSAttributedString *)a);
-    return a;
+    return AACExtTrConfig(a);
 }
 
 // ---------------------------------------------------------------- hooks
@@ -1172,14 +1322,18 @@ static IMP orig_ext_tvText;
 static void new_ext_tvText(id self, SEL _cmd, id a) {
     BOOL ed = [self isKindOfClass:UITextView.class] && ((UITextView *)self).isEditable;
     id r = ed ? a : AACExtArg(a);
+    if (ed) gExtEditDepth++;
     if (orig_ext_tvText) ((void (*)(id, SEL, id))orig_ext_tvText)(self, _cmd, r);
+    if (ed) gExtEditDepth--;
 }
 
 static IMP orig_ext_tvAttr;
 static void new_ext_tvAttr(id self, SEL _cmd, id a) {
     BOOL ed = [self isKindOfClass:UITextView.class] && ((UITextView *)self).isEditable;
     id r = ed ? a : AACExtArg(a);
+    if (ed) gExtEditDepth++;
     if (orig_ext_tvAttr) ((void (*)(id, SEL, id))orig_ext_tvAttr)(self, _cmd, r);
+    if (ed) gExtEditDepth--;
 }
 
 static IMP orig_ext_alertAct;
@@ -1241,6 +1395,25 @@ static IMP orig_ext_navInit;
 static id new_ext_navInit(id self, SEL _cmd, id title) {
     id r = AACExtArg(title);
     return orig_ext_navInit ? ((id (*)(id, SEL, id))orig_ext_navInit)(self, _cmd, r) : self;
+}
+
+AAC_EXT_H1(cellCfg)
+AAC_EXT_H1(collCfg)
+AAC_EXT_H1(hfCfg)
+AAC_EXT_H1(lcvCfg)
+
+// NSTextStorage (ComponentKit / Texture / TextKit tự vẽ) tạo kho chữ từ chuỗi gốc: dịch ngay lúc tạo
+// nên bố cục luôn khớp với chuỗi đã dịch. Bỏ qua khi đang nạp chữ vào ô nhập liệu.
+static IMP orig_ext_tsInitAttr;
+static id new_ext_tsInitAttr(id self, SEL _cmd, id a) {
+    id r = gExtEditDepth > 0 ? a : AACExtArg(a);
+    return orig_ext_tsInitAttr ? ((id (*)(id, SEL, id))orig_ext_tsInitAttr)(self, _cmd, r) : self;
+}
+
+static IMP orig_ext_tsInitStr;
+static id new_ext_tsInitStr(id self, SEL _cmd, id a, id b) {
+    id r = gExtEditDepth > 0 ? a : AACExtArg(a);
+    return orig_ext_tsInitStr ? ((id (*)(id, SEL, id, id))orig_ext_tsInitStr)(self, _cmd, r, b) : self;
 }
 
 static void AACExtHookI(const char *cls, SEL s, IMP n, IMP *o) {
@@ -1306,6 +1479,12 @@ static void AACExtInstallHooks(void) {
     AACExtHookI("UITabBarItem", @selector(initWithTitle:image:tag:), (IMP)new_ext_tabInit1, &orig_ext_tabInit1);
     AACExtHookI("UITabBarItem", @selector(initWithTitle:image:selectedImage:), (IMP)new_ext_tabInit2, &orig_ext_tabInit2);
     AACExtHookI("UINavigationItem", @selector(initWithTitle:), (IMP)new_ext_navInit, &orig_ext_navInit);
+    AACExtHookI("UITableViewCell", @selector(setContentConfiguration:), (IMP)new_ext_cellCfg, &orig_ext_cellCfg);
+    AACExtHookI("UICollectionViewCell", @selector(setContentConfiguration:), (IMP)new_ext_collCfg, &orig_ext_collCfg);
+    AACExtHookI("UITableViewHeaderFooterView", @selector(setContentConfiguration:), (IMP)new_ext_hfCfg, &orig_ext_hfCfg);
+    AACExtHookI("UIListContentView", @selector(setConfiguration:), (IMP)new_ext_lcvCfg, &orig_ext_lcvCfg);
+    AACExtHookI("NSConcreteTextStorage", @selector(initWithAttributedString:), (IMP)new_ext_tsInitAttr, &orig_ext_tsInitAttr);
+    AACExtHookI("NSConcreteTextStorage", @selector(initWithString:attributes:), (IMP)new_ext_tsInitStr, &orig_ext_tsInitStr);
 }
 
 // ---------------------------------------------------------------- làm mới giao diện
@@ -1328,12 +1507,30 @@ static void AACExtRefreshButtonConfig(UIButton *b) {
     } @catch (__unused id x) {}
 }
 
+static void AACExtRefreshConfig(UIView *v) {
+    @try {
+        NSString *key = nil;
+        if ([v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class] ||
+            [v isKindOfClass:UITableViewHeaderFooterView.class]) key = @"contentConfiguration";
+        else {
+            static Class lcv;
+            static dispatch_once_t t;
+            dispatch_once(&t, ^{ lcv = NSClassFromString(@"UIListContentView"); });
+            if (lcv && [v isKindOfClass:lcv]) key = @"configuration";
+        }
+        if (!key || ![v respondsToSelector:NSSelectorFromString(key)]) return;
+        id cfg = [v valueForKey:key];
+        if (!cfg) return;
+        id n = AACExtTrConfig(cfg);
+        if (n && n != cfg) [v setValue:n forKey:key];
+    } @catch (__unused id x) {}
+}
+
 static void AACExtRefreshView(UIView *v, int depth) {
     if (!v || depth > 60) return;
+    AACExtRefreshConfig(v);
     if ([v isKindOfClass:UILabel.class]) {
-        UILabel *lb = (UILabel *)v;
-        NSAttributedString *a = lb.attributedText;
-        if (a.length && AACExtNeeds(a.string)) lb.attributedText = a;
+        AACExtFixLabel((UILabel *)v);
     } else if ([v isKindOfClass:UIButton.class]) {
         UIButton *b = (UIButton *)v;
         UIControlState sts[4] = { UIControlStateNormal, UIControlStateHighlighted, UIControlStateSelected, UIControlStateDisabled };
@@ -1423,6 +1620,7 @@ static void AACExtScheduleRefresh(void) {
 static void AACExtReload(void) {
     @synchronized (AACExtLock()) {
         [gExtFoundNames removeAllObjects];
+        [gExtClsMemo removeAllObjects];
         gExtScanCount = 0;
         [gExtSet removeAllObjects];
         [gExtFmt removeAllObjects];
@@ -1564,6 +1762,60 @@ static NSUInteger AACExtImportFile(NSURL *u) {
         AACExtScheduleRefresh();
     }
     return n;
+}
+
+// ---------------------------------------------------------------- xuất file dịch
+
+static NSDictionary<NSString *, NSString *> *AACExtExportDict(void) {
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    @synchronized (AACExtLock()) {
+        AACExtEnsureScan();
+        [all addEntriesFromDictionary:gExtCache];
+        [all addEntriesFromDictionary:gExtUser];
+        if (gExtDylibs.count && gExtSet.count) {
+            NSMutableDictionary *f = [NSMutableDictionary dictionary];
+            for (NSString *k in all) {
+                if ([gExtSet containsObject:k]) f[k] = all[k];
+            }
+            if (f.count) return [f copy];
+        }
+    }
+    return [all copy];
+}
+
+static NSString *AACExtStringsQuote(NSString *s) {
+    NSMutableString *m = [NSMutableString stringWithString:s];
+    [m replaceOccurrencesOfString:@"\\" withString:@"\\\\" options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\"" withString:@"\\\"" options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\n" withString:@"\\n" options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\r" withString:@"\\r" options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\t" withString:@"\\t" options:0 range:NSMakeRange(0, m.length)];
+    return m;
+}
+
+static NSURL *AACExtWriteExport(NSDictionary<NSString *, NSString *> *d, BOOL json) {
+    NSString *base = @"AccentColorAll";
+    if (gExtDylibs.count == 1) {
+        NSString *b = [gExtDylibs.firstObject stringByDeletingPathExtension];
+        if (b.length) base = b;
+    }
+    base = [base stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    NSString *file = [NSString stringWithFormat:@"%@_vi.%@", base, json ? @"json" : @"strings"];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:file];
+    NSData *data = nil;
+    if (json) {
+        data = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    } else {
+        NSMutableString *out = [NSMutableString string];
+        for (NSString *k in [d.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            [out appendFormat:@"\"%@\" = \"%@\";\n", AACExtStringsQuote(k), AACExtStringsQuote(d[k])];
+        }
+        data = [out dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    if (!data.length) return nil;
+    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    if (![data writeToFile:path atomically:YES]) return nil;
+    return [NSURL fileURLWithPath:path];
 }
 
 static void AACExtClear(BOOL includeUser) {
@@ -3504,7 +3756,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 6; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 5) return 5;
+    if (s == 5) return 6;
     if (s == 1) return 7;
     if (s == 2) return 4;
     if (s == 4) return 1;
@@ -3782,6 +4034,10 @@ static BOOL HostDeclaresAudioRaw(void) {
         c.textLabel.text = AACL(@"Nhập bản dịch (.json / .strings)…");
         c.textLabel.textColor = self.view.tintColor;
         c.detailTextLabel.text = AACL(@"Dùng bản dịch của bạn thay cho Google Translate");
+    } else if (row == 4) {
+        c.textLabel.text = AACL(@"Xuất file dịch");
+        c.textLabel.textColor = self.view.tintColor;
+        c.detailTextLabel.text = AACL(@"Lưu bản dịch thành tệp .strings hoặc .json để chia sẻ hoặc nhập lại");
     } else {
         c.textLabel.text = AACL(@"Xoá bộ nhớ dịch…");
         c.textLabel.textColor = UIColor.systemRedColor;
@@ -3804,8 +4060,59 @@ static BOOL HostDeclaresAudioRaw(void) {
     } else if (row == 3) {
         [self pickDict];
     } else if (row == 4) {
+        [self exportTranslations];
+    } else if (row == 5) {
         [self confirmExtClear];
     }
+}
+
+- (void)exportTranslations {
+    NSDictionary *d = AACExtExportDict();
+    if (!d.count) {
+        UIAlertController *no = [UIAlertController alertControllerWithTitle:AACL(@"Xuất file dịch")
+            message:AACL(@"Chưa có bản dịch nào để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc để chuỗi được dịch.")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [no addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:no animated:YES completion:nil];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Xuất file dịch")
+        message:[NSString stringWithFormat:AACL(@"Có %lu chuỗi đã dịch. Chọn định dạng tệp."), (unsigned long)d.count]
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) ws = self;
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Tệp .strings") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [ws shareExport:d json:NO];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Tệp .json") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [ws shareExport:d json:YES];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pp = ac.popoverPresentationController;
+    if (pp) {
+        pp.sourceView = self.view;
+        pp.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pp.permittedArrowDirections = 0;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)shareExport:(NSDictionary *)d json:(BOOL)json {
+    NSURL *u = AACExtWriteExport(d, json);
+    if (!u) {
+        UIAlertController *bad = [UIAlertController alertControllerWithTitle:AACL(@"Không xuất được")
+            message:AACL(@"Không thể ghi tệp dịch.") preferredStyle:UIAlertControllerStyleAlert];
+        [bad addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:bad animated:YES completion:nil];
+        return;
+    }
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[u] applicationActivities:nil];
+    UIPopoverPresentationController *pp = av.popoverPresentationController;
+    if (pp) {
+        pp.sourceView = self.view;
+        pp.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pp.permittedArrowDirections = 0;
+    }
+    [self presentViewController:av animated:YES completion:nil];
 }
 
 - (void)extOnChanged:(UISwitch *)sw {
@@ -4380,7 +4687,7 @@ static void Setup(UIWindow *w) {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
-    if (self.window) { FixLabelBG(self); TabLabelFix(self); KbLabelFix(self); }
+    if (self.window) { FixLabelBG(self); TabLabelFix(self); KbLabelFix(self); AACExtFixLabel(self); }
 }
 - (void)layoutSubviews {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
@@ -4389,6 +4696,7 @@ static void Setup(UIWindow *w) {
     FixLabelBG(self);
     TabLabelFix(self);
     KbLabelFix(self);
+    if (self.window) AACExtFixLabel(self);
 }
 %end
 
