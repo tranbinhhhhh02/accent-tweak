@@ -230,6 +230,288 @@ static void AACFontSetup(void) {
     if ([UIFont fontWithName:ps size:12]) gFontName = ps;
 }
 
+static NSString *const kLangKey       = @"AccentColorAll_Language";
+static NSString *const kLangCustomKey = @"AccentColorAll_CustomLanguages";
+static NSString *const kLangTablePfx  = @"AccentColorAll_LangTable-";
+
+static NSString *gLangCode;
+static NSDictionary *gLangTable;
+
+static NSDictionary *AACLangEnglish(void) {
+    static NSDictionary *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        t = @{
+        @"Phông chữ": @"Fonts",
+        @"Hành vi": @"Behavior",
+        @"Bàn phím": @"Keyboard",
+        @"Màu nhấn": @"Accent color",
+        @"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.": @"Choose a font, then fully close and reopen the app to apply it. Fonts are stored separately for each app. Swipe left to delete a font.",
+        @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu.": @"Dimmed button = nothing to do yet. B/I/U use the accent color when the selection has that formatting. TrollPad moves the shortcuts onto the suggestions row.\nKayoko or CopyLog (only one at a time): the button sits at the right of the dock, level with the globe key.",
+        @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
+        @"Nhập phông chữ…": @"Import font…",
+        @"Chọn tệp OTF, TTF hoặc TTC trong Tệp": @"Choose an OTF, TTF or TTC file from Files",
+        @"Chạy nền (Keep-Alive)": @"Background running (Keep-Alive)",
+        @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.": @"Keeps the app active in the background or when the screen is locked.",
+        @"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).": @"Keeps the app active in the background (using automatic declaration).",
+        @"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.": @"The app does not declare an audio background mode — turn on Declare background mode.",
+        @"Khai báo chạy nền": @"Declare background mode",
+        @"Info.plist đã có sẵn chế độ nền.": @"Info.plist already has a background mode.",
+        @"Tự thêm chế độ nền, không cần sửa Info.plist.": @"Adds the background mode automatically, no need to edit Info.plist.",
+        @"Ẩn thanh trạng thái": @"Hide status bar",
+        @"Ẩn giờ, pin, sóng ở đầu màn hình.": @"Hides the clock, battery and signal at the top of the screen.",
+        @"Ẩn thanh Home": @"Hide Home bar",
+        @"Thanh Home tự ẩn khi không chạm.": @"The Home bar hides itself when not touched.",
+        @"Xoá lịch sử bảng tạm…": @"Clear clipboard history…",
+        @"Thanh phím tắt": @"Shortcut bar",
+        @"Dạng TrollPad": @"TrollPad style",
+        @"Kayoko — danh sách bảng tạm": @"Kayoko — clipboard list",
+        @"CopyLog — thẻ bảng tạm": @"CopyLog — clipboard cards",
+        @"Tự động dán khi chọn": @"Auto-paste on select",
+        @"Lưu cả hình ảnh": @"Also save images",
+        @"Bật màu nhấn": @"Enable accent color",
+        @"Chọn màu…": @"Choose color…",
+        @"Lỗi crash lần trước": @"Last crash error",
+        @"Mở lại ứng dụng": @"Reopen the app",
+        @"Đóng hẳn ứng dụng rồi mở lại để áp dụng thay đổi phông chữ.": @"Fully close the app and reopen it to apply the font change.",
+        @"Đã hiểu": @"Got it",
+        @"Không nhập được": @"Could not import",
+        @"Tệp không phải phông chữ hợp lệ (OTF, TTF, TTC).": @"The file is not a valid font (OTF, TTF, TTC).",
+        @"Đóng": @"Close",
+        @"Xoá lịch sử bảng tạm": @"Clear clipboard history",
+        @"Lịch sử chỉ lưu trong ứng dụng này.": @"History is only stored in this app.",
+        @"Xoá lịch sử (giữ yêu thích)": @"Clear history (keep favorites)",
+        @"Xoá tất cả (kể cả yêu thích)": @"Clear all (including favorites)",
+        @"Huỷ": @"Cancel",
+        @"Sao chép": @"Copy",
+        @"Xoá": @"Delete",
+        @"Mã màu": @"Color code",
+        @"Nhập #RRGGBB": @"Enter #RRGGBB",
+        @"Lưu": @"Save",
+        @"Hoàn tác": @"Undo",
+        @"Làm lại": @"Redo",
+        @"Cắt": @"Cut",
+        @"Dán": @"Paste",
+        @"Ẩn phím": @"Hide keyboard",
+        @"Kayoko — lịch sử bảng tạm": @"Kayoko — clipboard history",
+        @"(khoảng trắng)": @"(whitespace)",
+        @"Vừa xong": @"Just now",
+        @"%d phút trước": @"%d min ago",
+        @"%d giờ trước": @"%d hr ago",
+        @"%d ngày trước": @"%d days ago",
+        @"Hôm qua": @"Yesterday",
+        @"Hình ảnh": @"Image",
+        @"Văn bản": @"Text",
+        @"Bỏ yêu thích": @"Unfavorite",
+        @"Yêu thích": @"Favorite",
+        @"Xoá lịch sử": @"Clear history",
+        @"Lịch sử ♡": @"History ♡",
+        @"♥ Yêu thích": @"♥ Favorites",
+        @"Chưa có mục yêu thích\nVuốt sang trái một mục trong Lịch sử để thêm": @"No favorites yet\nSwipe left on an item in History to add one",
+        @"Chưa có nội dung nào được sao chép": @"Nothing has been copied yet",
+        @"Xoá tất cả mục yêu thích?": @"Delete all favorites?",
+        @"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại.": @"Clear clipboard history? Favorites are kept.",
+        @"Xoá mục yêu thích": @"Delete favorites",
+        @"Bỏ thích": @"Unlike",
+        @"Chỉ hiện mục yêu thích": @"Show favorites only",
+        @"mục yêu thích": @"favorites",
+        @"mục đã chép": @"copied items",
+        @"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm": @"No favorites yet\nHold a card, then choose Favorite to add one",
+        @"Lần chạy trước bị crash": @"The last run crashed",
+        @"Nội dung lỗi đã được sao chép vào clipboard. Hãy dán và gửi để được sửa. (Cũng xem được trong Cài đặt tweak → Lỗi crash lần trước.)": @"The error details were copied to the clipboard. Paste and send them so it can be fixed. (You can also see them in the tweak settings → Last crash error.)",
+        @"Ngôn ngữ": @"Language",
+        @"Thêm bản dịch": @"Add translation",
+        @"Nhập mã ngôn ngữ…": @"Enter language code…",
+        @"Mã ngôn ngữ": @"Language code",
+        @"Ví dụ: ja, de, pt-BR": @"For example: ja, de, pt-BR",
+        @"Mã ngôn ngữ không hợp lệ.": @"Invalid language code.",
+        @"Dịch": @"Translate",
+        @"Đang dịch…": @"Translating…",
+        @"Đã thêm bản dịch": @"Translation added",
+        @"Dịch thất bại: %@": @"Translation failed: %@",
+        @"Mọi văn bản của tweak được dịch tự động bằng Google Translate và lưu trên thiết bị. Một số phần giao diện áp dụng đầy đủ sau khi mở lại ứng dụng.": @"All of the tweak texts are translated automatically with Google Translate and stored on the device. Some parts of the interface fully apply after reopening the app.",
+        };
+    });
+    return t;
+}
+
+static NSString *AACL(NSString *s) {
+    NSDictionary *t = gLangTable;
+    NSString *r = t ? t[s] : nil;
+    return r.length ? r : s;
+}
+
+static NSDictionary *AACLangLoadTable(NSString *code) {
+    if ([code isEqualToString:@"vi"]) return nil;
+    if ([code isEqualToString:@"en"]) return AACLangEnglish();
+    id t = [NSUserDefaults.standardUserDefaults objectForKey:[kLangTablePfx stringByAppendingString:code]];
+    return [t isKindOfClass:NSDictionary.class] ? t : nil;
+}
+
+static void AACLangSelect(NSString *code) {
+    [NSUserDefaults.standardUserDefaults setObject:code forKey:kLangKey];
+    gLangCode = code;
+    gLangTable = AACLangLoadTable(code);
+}
+
+static void AACLangInit(void) {
+    NSString *c = [NSUserDefaults.standardUserDefaults stringForKey:kLangKey];
+    gLangCode = c.length ? c : @"vi";
+    gLangTable = AACLangLoadTable(gLangCode);
+}
+
+static NSArray<NSDictionary *> *AACLangCustom(void) {
+    id a = [NSUserDefaults.standardUserDefaults objectForKey:kLangCustomKey];
+    return [a isKindOfClass:NSArray.class] ? a : @[];
+}
+
+static void AACLangAddCustom(NSString *code, NSString *name, NSDictionary *table) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:table forKey:[kLangTablePfx stringByAppendingString:code]];
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSDictionary *e in AACLangCustom()) {
+        if (![e[@"code"] isEqual:code]) [a addObject:e];
+    }
+    [a addObject:@{ @"code": code, @"name": name }];
+    [d setObject:a forKey:kLangCustomKey];
+}
+
+static void AACLangRemove(NSString *code) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSDictionary *e in AACLangCustom()) {
+        if (![e[@"code"] isEqual:code]) [a addObject:e];
+    }
+    [d setObject:a forKey:kLangCustomKey];
+    [d removeObjectForKey:[kLangTablePfx stringByAppendingString:code]];
+    if ([gLangCode isEqualToString:code]) AACLangSelect(@"vi");
+}
+
+static NSString *AACLangName(NSString *code) {
+    if ([code isEqualToString:@"vi"]) return @"Tiếng Việt";
+    if ([code isEqualToString:@"en"]) return @"English";
+    for (NSDictionary *e in AACLangCustom()) {
+        if ([e[@"code"] isEqual:code] && [e[@"name"] isKindOfClass:NSString.class]) return e[@"name"];
+    }
+    return code;
+}
+
+static NSString *AACLangNativeName(NSString *code) {
+    NSLocale *loc = [NSLocale localeWithLocaleIdentifier:[code stringByReplacingOccurrencesOfString:@"-" withString:@"_"]];
+    NSString *n = [loc displayNameForKey:NSLocaleIdentifier value:loc.localeIdentifier];
+    return n.length ? [n capitalizedStringWithLocale:loc] : code;
+}
+
+static NSArray<NSString *> *AACLangCodes(void) {
+    return @[@"ar", @"bg", @"bn", @"ca", @"cs", @"da", @"de", @"el", @"es", @"et", @"fa", @"fi", @"fr", @"he", @"hi", @"hr",
+             @"hu", @"id", @"it", @"ja", @"ko", @"lt", @"lv", @"ms", @"nl", @"no", @"pl", @"pt", @"ro", @"ru", @"sk", @"sl",
+             @"sq", @"sr", @"sv", @"th", @"tl", @"tr", @"uk", @"ur", @"zh-CN", @"zh-TW"];
+}
+
+static NSString *AACLangEncode(NSString *s) {
+    NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    return [s stringByAddingPercentEncodingWithAllowedCharacters:ok] ?: @"";
+}
+
+static NSString *AACLangProtect(NSString *s, NSMutableArray<NSString *> *ph) {
+    static NSRegularExpression *re;
+    if (!re) re = [NSRegularExpression regularExpressionWithPattern:@"%l{0,2}[du@]" options:0 error:nil];
+    NSArray<NSTextCheckingResult *> *ms = [re matchesInString:s options:0 range:NSMakeRange(0, s.length)];
+    NSMutableString *out = [s mutableCopy];
+    for (NSInteger i = (NSInteger)ms.count - 1; i >= 0; i--) {
+        [out replaceCharactersInRange:ms[(NSUInteger)i].range withString:[NSString stringWithFormat:@"{%ld}", (long)i]];
+    }
+    for (NSTextCheckingResult *m in ms) [ph addObject:[s substringWithRange:m.range]];
+    return out;
+}
+
+static NSString *AACLangRestore(NSString *t, NSArray<NSString *> *ph) {
+    NSMutableString *out = [t mutableCopy];
+    for (NSUInteger i = 0; i < ph.count; i++) {
+        NSString *pat = [NSString stringWithFormat:@"\\{\\s*%lu\\s*\\}", (unsigned long)i];
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pat options:0 error:nil];
+        if ([re numberOfMatchesInString:out options:0 range:NSMakeRange(0, out.length)] == 0) return nil;
+        [re replaceMatchesInString:out options:0 range:NSMakeRange(0, out.length)
+                      withTemplate:[NSRegularExpression escapedTemplateForString:ph[i]]];
+    }
+    return out;
+}
+
+static NSUInteger AACLangPercentCount(NSString *s) {
+    return [s componentsSeparatedByString:@"%"].count;
+}
+
+static void AACLangRun(NSArray<NSArray<NSString *> *> *chunks, NSUInteger idx, NSURL *url, NSMutableDictionary *out,
+                       void (^done)(NSDictionary *table, NSString *err)) {
+    if (idx >= chunks.count) {
+        dispatch_async(dispatch_get_main_queue(), ^{ done(out, nil); });
+        return;
+    }
+    NSArray<NSString *> *chunk = chunks[idx];
+    NSMutableArray<NSArray<NSString *> *> *phs = [NSMutableArray array];
+    NSMutableString *body = [NSMutableString string];
+    for (NSString *s in chunk) {
+        NSMutableArray<NSString *> *ph = [NSMutableArray array];
+        NSString *p = AACLangProtect(s, ph);
+        [phs addObject:ph];
+        if (body.length) [body appendString:@"&"];
+        [body appendFormat:@"q=%@", AACLangEncode(p)];
+    }
+    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
+    rq.HTTPMethod = @"POST";
+    rq.timeoutInterval = 20;
+    [rq setValue:@"application/x-www-form-urlencoded; charset=UTF-8" forHTTPHeaderField:@"Content-Type"];
+    rq.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+    [[NSURLSession.sharedSession dataTaskWithRequest:rq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSString *fail = nil;
+        NSInteger st = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id json = nil;
+        if (err) fail = err.localizedDescription;
+        else if (st != 200) fail = [NSString stringWithFormat:@"HTTP %ld", (long)st];
+        else {
+            json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            if (![json isKindOfClass:NSArray.class] || [(NSArray *)json count] != chunk.count) fail = @"bad response";
+        }
+        if (fail) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil, fail); });
+            return;
+        }
+        for (NSUInteger i = 0; i < chunk.count; i++) {
+            id item = ((NSArray *)json)[i];
+            if ([item isKindOfClass:NSArray.class]) item = [(NSArray *)item firstObject];
+            if (![item isKindOfClass:NSString.class] || ![(NSString *)item length]) continue;
+            NSString *r = AACLangRestore(item, phs[i]);
+            if (r.length && AACLangPercentCount(r) == AACLangPercentCount(chunk[i])) out[chunk[i]] = r;
+        }
+        AACLangRun(chunks, idx + 1, url, out, done);
+    }] resume];
+}
+
+static void AACLangTranslate(NSString *code, void (^done)(NSDictionary *table, NSString *err)) {
+    NSArray<NSString *> *src = [AACLangEnglish().allKeys sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSArray<NSString *> *> *chunks = [NSMutableArray array];
+    NSMutableArray<NSString *> *cur = [NSMutableArray array];
+    NSUInteger bytes = 0;
+    for (NSString *s in src) {
+        NSUInteger b = s.length * 3 + 8;
+        if (cur.count && (cur.count >= 20 || bytes + b > 6000)) {
+            [chunks addObject:cur];
+            cur = [NSMutableArray array];
+            bytes = 0;
+        }
+        [cur addObject:s];
+        bytes += b;
+    }
+    if (cur.count) [chunks addObject:cur];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/t?client=gtx&sl=vi&tl=%@", AACLangEncode(code)]];
+    if (!url) { done(nil, @"bad code"); return; }
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    AACLangRun(chunks, 0, url, out, ^(NSDictionary *table, NSString *err) {
+        if (table && table.count < src.count / 2) { done(nil, @"bad response"); return; }
+        done(table, err);
+    });
+}
+
 static BOOL AACSugEligible(id t) {
     if (!gForceSug || !t) return NO;
     @try {
@@ -1847,6 +2129,185 @@ static BOOL HostDeclaresAudioRaw(void) {
     return cached == 1;
 }
 
+@interface AACLangPickerVC : UITableViewController
+@property (nonatomic, copy) NSArray<NSString *> *codes;
+@end
+
+@implementation AACLangPickerVC
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = AACL(@"Thêm bản dịch");
+    self.codes = AACLangCodes();
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 1 + (NSInteger)self.codes.count; }
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    if (ip.row == 0) {
+        c.textLabel.text = AACL(@"Nhập mã ngôn ngữ…");
+        c.textLabel.textColor = self.view.tintColor;
+        return c;
+    }
+    NSString *code = self.codes[(NSUInteger)ip.row - 1];
+    c.textLabel.text = AACLangNativeName(code);
+    c.detailTextLabel.text = code;
+    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.row == 0) { [self askCode]; return; }
+    NSString *code = self.codes[(NSUInteger)ip.row - 1];
+    [self translateCode:code name:AACLangNativeName(code)];
+}
+
+- (void)notice:(NSString *)title message:(NSString *)msg then:(void (^)(void))then {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { if (then) then(); }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)askCode {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mã ngôn ngữ") message:AACL(@"Ví dụ: ja, de, pt-BR")
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIAlertController *wac = ac;
+    __weak typeof(self) ws = self;
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Dịch") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [ws handleCode:wac.textFields.firstObject.text];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)handleCode:(NSString *)raw {
+    NSString *t = [[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                   stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$" options:0 error:nil];
+    if (!t.length || [re numberOfMatchesInString:t options:0 range:NSMakeRange(0, t.length)] == 0) {
+        [self notice:AACL(@"Mã ngôn ngữ") message:AACL(@"Mã ngôn ngữ không hợp lệ.") then:nil];
+        return;
+    }
+    NSArray<NSString *> *parts = [t componentsSeparatedByString:@"-"];
+    NSString *code = parts[0].lowercaseString;
+    if (parts.count > 1) {
+        NSString *r = parts[1];
+        code = [code stringByAppendingFormat:@"-%@", r.length == 2 ? r.uppercaseString : r];
+    }
+    if ([code isEqualToString:@"vi"] || [code isEqualToString:@"en"]) {
+        AACLangSelect(code);
+        [self.navigationController popViewControllerAnimated:YES];
+        return;
+    }
+    [self translateCode:code name:AACLangNativeName(code)];
+}
+
+- (void)translateCode:(NSString *)code name:(NSString *)name {
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:AACL(@"Đang dịch…") message:name preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:wait animated:YES completion:nil];
+    __weak typeof(self) ws = self;
+    AACLangTranslate(code, ^(NSDictionary *table, NSString *err) {
+        [wait dismissViewControllerAnimated:YES completion:^{
+            AACLangPickerVC *s = ws;
+            if (!s) return;
+            if (table) {
+                AACLangAddCustom(code, name, table);
+                AACLangSelect(code);
+                [s notice:AACL(@"Đã thêm bản dịch") message:name then:^{ [s.navigationController popViewControllerAnimated:YES]; }];
+            } else {
+                [s notice:[NSString stringWithFormat:AACL(@"Dịch thất bại: %@"), err ?: @""] message:nil then:nil];
+            }
+        }];
+    });
+}
+
+@end
+
+@interface AACLanguageVC : UITableViewController
+@property (nonatomic, copy) NSArray<NSDictionary *> *langs;
+@end
+
+@implementation AACLanguageVC
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)reloadLangs {
+    NSMutableArray<NSDictionary *> *a = [NSMutableArray arrayWithObjects:@{ @"code": @"vi", @"name": @"Tiếng Việt" },
+                                                                           @{ @"code": @"en", @"name": @"English" }, nil];
+    for (NSDictionary *e in AACLangCustom()) {
+        if ([e[@"code"] isKindOfClass:NSString.class] && [e[@"name"] isKindOfClass:NSString.class]) [a addObject:e];
+    }
+    self.langs = a;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.title = AACL(@"Ngôn ngữ");
+    [self reloadLangs];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    return s == 0 ? (NSInteger)self.langs.count : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    return s == 1 ? AACL(@"Mọi văn bản của tweak được dịch tự động bằng Google Translate và lưu trên thiết bị. Một số phần giao diện áp dụng đầy đủ sau khi mở lại ứng dụng.") : nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    if (ip.section == 1) {
+        c.textLabel.text = AACL(@"Thêm bản dịch");
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return c;
+    }
+    if ((NSUInteger)ip.row < self.langs.count) {
+        NSDictionary *l = self.langs[(NSUInteger)ip.row];
+        c.textLabel.text = l[@"name"];
+        c.accessoryType = [l[@"code"] isEqual:gLangCode] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    }
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 1) {
+        [self.navigationController pushViewController:[AACLangPickerVC new] animated:YES];
+        return;
+    }
+    if ((NSUInteger)ip.row >= self.langs.count) return;
+    AACLangSelect(self.langs[(NSUInteger)ip.row][@"code"]);
+    self.title = AACL(@"Ngôn ngữ");
+    [tv reloadData];
+}
+
+- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
+    return ip.section == 0 && ip.row >= 2;
+}
+
+- (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
+    if (style != UITableViewCellEditingStyleDelete || ip.section != 0 || ip.row < 2 || (NSUInteger)ip.row >= self.langs.count) return;
+    AACLangRemove(self.langs[(NSUInteger)ip.row][@"code"]);
+    [self reloadLangs];
+    self.title = AACL(@"Ngôn ngữ");
+    [tv reloadData];
+}
+
+@end
+
 @interface AACSettingsVC : UITableViewController <UIColorPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, copy) NSArray<NSString *> *aacFonts;
 @end
@@ -1865,6 +2326,11 @@ static BOOL HostDeclaresAudioRaw(void) {
     self.tableView.estimatedRowHeight = 56;
     self.aacFonts = AACFontFiles();
     [self buildAuthorFooter];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
 }
 
 - (void)buildAuthorFooter {
@@ -1911,25 +2377,32 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:^{ ClosePanelWindow(); }]; }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 5; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 1) return 7;
     if (s == 2) return 4;
+    if (s == 4) return 1;
     if (s == 3) return 2 + (NSInteger)self.aacFonts.count;
     return PeekCrash().length ? 3 : 2;
 }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 3 ? @"Phông chữ" : (s == 2 ? @"Hành vi" : (s == 1 ? @"Bàn phím" : @"Màu nhấn")); }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 4 ? nil : (s == 3 ? AACL(@"Phông chữ") : (s == 2 ? AACL(@"Hành vi") : (s == 1 ? AACL(@"Bàn phím") : AACL(@"Màu nhấn")))); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 3) return @"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.";
+    if (s == 3) return AACL(@"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.");
     if (s == 2) return nil;
-    return s == 1 ? @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu." : nil;
+    return s == 1 ? AACL(@"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu.") : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    if (ip.section == 4) {
+        cell.textLabel.text = AACL(@"Ngôn ngữ");
+        cell.detailTextLabel.text = AACLangName(gLangCode);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     if (ip.section == 3) {
         if (ip.row == 0) {
-            cell.textLabel.text = @"Bật phông chữ tuỳ chỉnh";
+            cell.textLabel.text = AACL(@"Bật phông chữ tuỳ chỉnh");
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             UISwitch *fs = [UISwitch new];
             fs.on = [d boolForKey:kFontOnKey];
@@ -1939,9 +2412,9 @@ static BOOL HostDeclaresAudioRaw(void) {
         }
         if (ip.row == 1) {
             UITableViewCell *ic = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-            ic.textLabel.text = @"Nhập phông chữ…";
+            ic.textLabel.text = AACL(@"Nhập phông chữ…");
             ic.textLabel.textColor = self.view.tintColor;
-            ic.detailTextLabel.text = @"Chọn tệp OTF, TTF hoặc TTC trong Tệp";
+            ic.detailTextLabel.text = AACL(@"Chọn tệp OTF, TTF hoặc TTC trong Tệp");
             ic.detailTextLabel.textColor = UIColor.secondaryLabelColor;
             return ic;
         }
@@ -1965,25 +2438,25 @@ static BOOL HostDeclaresAudioRaw(void) {
         NSString *key = kKeepAliveKey;
         SEL act = @selector(keepAliveChanged:);
         if (ip.row == 0) {
-            kc.textLabel.text = @"Chạy nền (Keep-Alive)";
+            kc.textLabel.text = AACL(@"Chạy nền (Keep-Alive)");
             if (HostDeclaresAudioRaw())
-                kc.detailTextLabel.text = @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.";
+                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.");
             else if (gBgDeclare)
-                kc.detailTextLabel.text = @"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).";
+                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).");
             else
-                kc.detailTextLabel.text = @"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.";
+                kc.detailTextLabel.text = AACL(@"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.");
         } else if (ip.row == 1) {
-            kc.textLabel.text = @"Khai báo chạy nền";
-            kc.detailTextLabel.text = HostDeclaresAudioRaw() ? @"Info.plist đã có sẵn chế độ nền."
-                                                             : @"Tự thêm chế độ nền, không cần sửa Info.plist.";
+            kc.textLabel.text = AACL(@"Khai báo chạy nền");
+            kc.detailTextLabel.text = HostDeclaresAudioRaw() ? AACL(@"Info.plist đã có sẵn chế độ nền.")
+                                                             : AACL(@"Tự thêm chế độ nền, không cần sửa Info.plist.");
             key = kBgDeclareKey; act = @selector(bgDeclareChanged:);
         } else if (ip.row == 2) {
-            kc.textLabel.text = @"Ẩn thanh trạng thái";
-            kc.detailTextLabel.text = @"Ẩn giờ, pin, sóng ở đầu màn hình.";
+            kc.textLabel.text = AACL(@"Ẩn thanh trạng thái");
+            kc.detailTextLabel.text = AACL(@"Ẩn giờ, pin, sóng ở đầu màn hình.");
             key = kHideSBKey; act = @selector(hideSBChanged:);
         } else {
-            kc.textLabel.text = @"Ẩn thanh Home";
-            kc.detailTextLabel.text = @"Thanh Home tự ẩn khi không chạm.";
+            kc.textLabel.text = AACL(@"Ẩn thanh Home");
+            kc.detailTextLabel.text = AACL(@"Thanh Home tự ẩn khi không chạm.");
             key = kHideHomeKey; act = @selector(hideHomeChanged:);
         }
         ksw.on = [d boolForKey:key];
@@ -1994,7 +2467,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     if (ip.section == 1) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         if (ip.row == 6) {
-            cell.textLabel.text = @"Xoá lịch sử bảng tạm…";
+            cell.textLabel.text = AACL(@"Xoá lịch sử bảng tạm…");
             cell.textLabel.textColor = UIColor.systemRedColor;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             return cell;
@@ -2003,12 +2476,12 @@ static BOOL HostDeclaresAudioRaw(void) {
         NSString *key = kKbBarKey;
         SEL act = @selector(kbBarChanged:);
         switch (ip.row) {
-            case 0: cell.textLabel.text = @"Thanh phím tắt"; break;
-            case 1: cell.textLabel.text = @"Dạng TrollPad"; key = kKbTopKey; act = @selector(kbTopChanged:); break;
-            case 2: cell.textLabel.text = @"Kayoko — danh sách bảng tạm"; key = kClipKey; act = @selector(clipChanged:); break;
-            case 3: cell.textLabel.text = @"CopyLog — thẻ bảng tạm"; key = kCopyLogKey; act = @selector(copyLogChanged:); break;
-            case 4: cell.textLabel.text = @"Tự động dán khi chọn"; key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
-            default: cell.textLabel.text = @"Lưu cả hình ảnh"; key = kClipImgKey; act = @selector(clipImgChanged:); break;
+            case 0: cell.textLabel.text = AACL(@"Thanh phím tắt"); break;
+            case 1: cell.textLabel.text = AACL(@"Dạng TrollPad"); key = kKbTopKey; act = @selector(kbTopChanged:); break;
+            case 2: cell.textLabel.text = AACL(@"Kayoko — danh sách bảng tạm"); key = kClipKey; act = @selector(clipChanged:); break;
+            case 3: cell.textLabel.text = AACL(@"CopyLog — thẻ bảng tạm"); key = kCopyLogKey; act = @selector(copyLogChanged:); break;
+            case 4: cell.textLabel.text = AACL(@"Tự động dán khi chọn"); key = kClipAutoKey; act = @selector(clipAutoChanged:); break;
+            default: cell.textLabel.text = AACL(@"Lưu cả hình ảnh"); key = kClipImgKey; act = @selector(clipImgChanged:); break;
         }
         ks.on = [d boolForKey:key];
         [ks addTarget:self action:act forControlEvents:UIControlEventValueChanged];
@@ -2016,14 +2489,14 @@ static BOOL HostDeclaresAudioRaw(void) {
         return cell;
     }
     if (ip.row == 0) {
-        cell.textLabel.text = @"Bật màu nhấn";
+        cell.textLabel.text = AACL(@"Bật màu nhấn");
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *sw = [UISwitch new];
         sw.on = [d boolForKey:kMasterKey];
         [sw addTarget:self action:@selector(masterChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
     } else if (ip.row == 1) {
-        cell.textLabel.text = @"Chọn màu…";
+        cell.textLabel.text = AACL(@"Chọn màu…");
         UIView *sw = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
         sw.layer.cornerRadius = 12;
         sw.backgroundColor = ColorFromHex(CurHex()) ?: ColorFromHex(kDefaultHex);
@@ -2031,7 +2504,7 @@ static BOOL HostDeclaresAudioRaw(void) {
         sw.layer.borderColor = UIColor.separatorColor.CGColor;
         cell.accessoryView = sw;
     } else {
-        cell.textLabel.text = @"Lỗi crash lần trước";
+        cell.textLabel.text = AACL(@"Lỗi crash lần trước");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     return cell;
@@ -2040,6 +2513,10 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 1 && ip.row == 6) { [self confirmClipClear]; return; }
+    if (ip.section == 4) {
+        [self.navigationController pushViewController:[AACLanguageVC new] animated:YES];
+        return;
+    }
     if (ip.section == 3) {
         if (ip.row == 1) { [self pickFont]; return; }
         NSUInteger idx = (NSUInteger)(ip.row - 2);
@@ -2077,9 +2554,9 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (void)fontNotice {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Mở lại ứng dụng"
-        message:@"Đóng hẳn ứng dụng rồi mở lại để áp dụng thay đổi phông chữ." preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Đã hiểu" style:UIAlertActionStyleDefault handler:nil]];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
+        message:AACL(@"Đóng hẳn ứng dụng rồi mở lại để áp dụng thay đổi phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -2126,19 +2603,19 @@ static BOOL HostDeclaresAudioRaw(void) {
     self.aacFonts = AACFontFiles();
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
     if (!any) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Không nhập được"
-            message:@"Tệp không phải phông chữ hợp lệ (OTF, TTF, TTC)." preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Không nhập được")
+            message:AACL(@"Tệp không phải phông chữ hợp lệ (OTF, TTF, TTC).") preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
     }
 }
 
 - (void)confirmClipClear {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xoá lịch sử bảng tạm"
-        message:@"Lịch sử chỉ lưu trong ứng dụng này." preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Xoá lịch sử (giữ yêu thích)" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipClear(0); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Xoá tất cả (kể cả yêu thích)" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipClear(1); }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Xoá lịch sử bảng tạm")
+        message:AACL(@"Lịch sử chỉ lưu trong ứng dụng này.") preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá lịch sử (giữ yêu thích)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipClear(0); }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá tất cả (kể cả yêu thích)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { ClipClear(1); }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -2146,17 +2623,17 @@ static BOOL HostDeclaresAudioRaw(void) {
     NSString *t = PeekCrash();
     if (!t.length) return;
     NSString *shown = t.length > 1800 ? [t substringToIndex:1800] : t;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lỗi crash lần trước"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Lỗi crash lần trước")
         message:shown preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) ws = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Sao chép") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         UIPasteboard.generalPasteboard.string = t;
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Xoá" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         ClearCrash();
         [ws.tableView reloadData];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -2233,7 +2710,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (void)editHex {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Mã màu" message:@"Nhập #RRGGBB"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mã màu") message:AACL(@"Nhập #RRGGBB")
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [@"#" stringByAppendingString:CurHex()];
@@ -2243,11 +2720,11 @@ static BOOL HostDeclaresAudioRaw(void) {
     }];
     __weak UIAlertController *wac = ac;
     __weak typeof(self) ws = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Lưu") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         UIColor *col = ColorFromHex(wac.textFields.firstObject.text);
         if (col) [ws saveColor:col];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -3350,12 +3827,12 @@ static UIButton *KbMakeButton(NSInteger tag, NSString *title, NSString *symbol) 
 }
 
 static UIStackView *KbMakeBar(void) {
-    NSArray *items = @[ KbMakeButton(0, @"Hoàn tác",  @"arrow.uturn.backward"),
-                        KbMakeButton(1, @"Làm lại",   @"arrow.uturn.forward"),
-                        KbMakeButton(3, @"Sao chép",  @"doc.on.doc"),
-                        KbMakeButton(4, @"Cắt",       @"scissors"),
-                        KbMakeButton(5, @"Dán",       @"doc.on.clipboard"),
-                        KbMakeButton(8, @"Ẩn phím",   @"keyboard.chevron.compact.down") ];
+    NSArray *items = @[ KbMakeButton(0, AACL(@"Hoàn tác"),  @"arrow.uturn.backward"),
+                        KbMakeButton(1, AACL(@"Làm lại"),   @"arrow.uturn.forward"),
+                        KbMakeButton(3, AACL(@"Sao chép"),  @"doc.on.doc"),
+                        KbMakeButton(4, AACL(@"Cắt"),       @"scissors"),
+                        KbMakeButton(5, AACL(@"Dán"),       @"doc.on.clipboard"),
+                        KbMakeButton(8, AACL(@"Ẩn phím"),   @"keyboard.chevron.compact.down") ];
     UIStackView *sv = [[UIStackView alloc] initWithArrangedSubviews:items];
     sv.axis = UILayoutConstraintAxisHorizontal;
     sv.distribution = UIStackViewDistributionFillEqually;
@@ -3461,11 +3938,11 @@ static CGFloat KbClipPlace(UIView *dock) {
     if (!gCopyLogOn && cl) { [cl removeFromSuperview]; objc_setAssociatedObject(dock, kKbLogBtn, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); cl = nil; }
     if (!gClipOn && !gCopyLogOn) return CGFLOAT_MAX;
     if (gClipOn && !ky) {
-        ky = KbMakeDockIcon(20, @"list.clipboard", @"doc.on.clipboard", @"Kayoko — lịch sử bảng tạm");
+        ky = KbMakeDockIcon(20, @"list.clipboard", @"doc.on.clipboard", AACL(@"Kayoko — lịch sử bảng tạm"));
         objc_setAssociatedObject(dock, kKbClipBtn, ky, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (gCopyLogOn && !cl) {
-        cl = KbMakeDockIcon(21, @"list.clipboard.fill", @"doc.on.clipboard.fill", @"CopyLog — thẻ bảng tạm");
+        cl = KbMakeDockIcon(21, @"list.clipboard.fill", @"doc.on.clipboard.fill", AACL(@"CopyLog — thẻ bảng tạm"));
         objc_setAssociatedObject(dock, kKbLogBtn, cl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     NSMutableArray<AACDockIcon *> *order = [NSMutableArray new];
@@ -3605,9 +4082,9 @@ static UIStackView *KbMakeGroup(NSArray<NSNumber *> *tags) {
     NSMutableArray *bs = [NSMutableArray new];
     for (NSNumber *n in tags) {
         switch (n.integerValue) {
-            case 0:  [bs addObject:KbMakeButton(0,  @"Hoàn tác", @"arrow.uturn.backward")]; break;
-            case 1:  [bs addObject:KbMakeButton(1,  @"Làm lại",  @"arrow.uturn.forward")]; break;
-            case 5:  [bs addObject:KbMakeButton(5,  @"Dán",      @"doc.on.clipboard")]; break;
+            case 0:  [bs addObject:KbMakeButton(0,  AACL(@"Hoàn tác"), @"arrow.uturn.backward")]; break;
+            case 1:  [bs addObject:KbMakeButton(1,  AACL(@"Làm lại"),  @"arrow.uturn.forward")]; break;
+            case 5:  [bs addObject:KbMakeButton(5,  AACL(@"Dán"),      @"doc.on.clipboard")]; break;
             case 9:  [bs addObject:KbMakeButton(9,  @"B",        @"bold")]; break;
             case 10: [bs addObject:KbMakeButton(10, @"I",        @"italic")]; break;
             case 11: [bs addObject:KbMakeButton(11, @"U",        @"underline")]; break;
@@ -4210,16 +4687,16 @@ static NSString *ClipPreview(NSString *t) {
     if (s.length > 400) s = [s substringWithRange:[s rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 400)]];
     s = [[s componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
     s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    return s.length ? s : @"(khoảng trắng)";
+    return s.length ? s : AACL(@"(khoảng trắng)");
 }
 
 static NSString *ClipAgo(double ts) {
     if (ts <= 0) return @"";
     double d = [NSDate date].timeIntervalSince1970 - ts;
-    if (d < 60) return @"Vừa xong";
-    if (d < 3600) return [NSString stringWithFormat:@"%d phút trước", (int)(d / 60)];
-    if (d < 86400) return [NSString stringWithFormat:@"%d giờ trước", (int)(d / 3600)];
-    if (d < 86400 * 7) return [NSString stringWithFormat:@"%d ngày trước", (int)(d / 86400)];
+    if (d < 60) return AACL(@"Vừa xong");
+    if (d < 3600) return [NSString stringWithFormat:AACL(@"%d phút trước"), (int)(d / 60)];
+    if (d < 86400) return [NSString stringWithFormat:AACL(@"%d giờ trước"), (int)(d / 3600)];
+    if (d < 86400 * 7) return [NSString stringWithFormat:AACL(@"%d ngày trước"), (int)(d / 86400)];
     static NSDateFormatter *f;
     if (!f) { f = [NSDateFormatter new]; f.dateFormat = @"dd/MM/yyyy"; }
     return [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]];
@@ -4236,14 +4713,14 @@ static NSString *ClipTimeShort(double ts) {
     NSDate *d = [NSDate dateWithTimeIntervalSince1970:ts];
     NSCalendar *cal = NSCalendar.currentCalendar;
     if ([cal isDateInToday:d]) return [fT stringFromDate:d];
-    if ([cal isDateInYesterday:d]) return @"Hôm qua";
+    if ([cal isDateInYesterday:d]) return AACL(@"Hôm qua");
     if ([cal component:NSCalendarUnitYear fromDate:d] == [cal component:NSCalendarUnitYear fromDate:[NSDate date]]) return [fD stringFromDate:d];
     return [fY stringFromDate:d];
 }
 
 static NSString *ClipTitle(NSDictionary *it) {
     NSString *t = it[@"t"];
-    if (![t isKindOfClass:NSString.class]) return @"Hình ảnh";
+    if (![t isKindOfClass:NSString.class]) return AACL(@"Hình ảnh");
     NSString *s = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (s.length && s.length < 2048 && [s rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound) {
         NSURL *u = [NSURL URLWithString:s];
@@ -4253,7 +4730,7 @@ static NSString *ClipTitle(NSDictionary *it) {
             return h;
         }
     }
-    return @"Văn bản";
+    return AACL(@"Văn bản");
 }
 
 static void ClipRemove(NSMutableDictionary *it) {
@@ -4482,7 +4959,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     UIColor *cardBg = UIColor.secondarySystemGroupedBackgroundColor;
 
     UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
-    [cancel setTitle:@"Huỷ" forState:UIControlStateNormal];
+    [cancel setTitle:AACL(@"Huỷ") forState:UIControlStateNormal];
     cancel.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     cancel.backgroundColor = cardBg;
     cancel.layer.cornerRadius = 13;
@@ -4559,13 +5036,13 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 - (void)showActionsFor:(NSMutableDictionary *)it {
     if (!it) return;
     NSString *t = it[@"t"];
-    NSString *title = [t isKindOfClass:NSString.class] ? ClipPreview(t) : @"Hình ảnh";
+    NSString *title = [t isKindOfClass:NSString.class] ? ClipPreview(t) : AACL(@"Hình ảnh");
     if (title.length > 60) title = [[title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 60)]] stringByAppendingString:@"…"];
     NSMutableArray *acts = [NSMutableArray new];
-    if (gClipTarget) [acts addObject:@{ @"t": @"Dán", @"b": [^{ ClipUse(it, YES); } copy] }];
-    [acts addObject:@{ @"t": @"Sao chép", @"b": [^{ ClipCopy(it); } copy] }];
-    [acts addObject:@{ @"t": ([it[@"fav"] boolValue] ? @"Bỏ yêu thích" : @"Yêu thích"), @"b": [^{ ClipToggleFav(it); } copy] }];
-    [acts addObject:@{ @"t": @"Xoá", @"d": @YES, @"b": [^{ ClipRemove(it); } copy] }];
+    if (gClipTarget) [acts addObject:@{ @"t": AACL(@"Dán"), @"b": [^{ ClipUse(it, YES); } copy] }];
+    [acts addObject:@{ @"t": AACL(@"Sao chép"), @"b": [^{ ClipCopy(it); } copy] }];
+    [acts addObject:@{ @"t": ([it[@"fav"] boolValue] ? AACL(@"Bỏ yêu thích") : AACL(@"Yêu thích")), @"b": [^{ ClipToggleFav(it); } copy] }];
+    [acts addObject:@{ @"t": AACL(@"Xoá"), @"d": @YES, @"b": [^{ ClipRemove(it); } copy] }];
     [self showMenu:title actions:acts];
 }
 @end
@@ -4653,16 +5130,16 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     [self.head addSubview:self.grabber];
 
     self.trashBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.trashBtn.accessibilityLabel = @"Xoá lịch sử";
+    self.trashBtn.accessibilityLabel = AACL(@"Xoá lịch sử");
     [self.trashBtn addTarget:self action:@selector(onTrash) forControlEvents:UIControlEventTouchUpInside];
     [self.head addSubview:self.trashBtn];
 
     self.closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.closeBtn.accessibilityLabel = @"Đóng";
+    self.closeBtn.accessibilityLabel = AACL(@"Đóng");
     [self.closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
     [self.head addSubview:self.closeBtn];
 
-    self.seg = [[UISegmentedControl alloc] initWithItems:@[@"Lịch sử ♡", @"♥ Yêu thích"]];
+    self.seg = [[UISegmentedControl alloc] initWithItems:@[AACL(@"Lịch sử ♡"), AACL(@"♥ Yêu thích")]];
     self.seg.selectedSegmentIndex = 0;
     [self.seg setTitleTextAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
     [self.seg setTitleTextAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] } forState:UIControlStateSelected];
@@ -4718,14 +5195,14 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     self.rows = [self filteredRows:fav];
     [self.table reloadData];
     self.empty.hidden = self.rows.count > 0;
-    self.empty.text = fav ? @"Chưa có mục yêu thích\nVuốt sang trái một mục trong Lịch sử để thêm"
-                          : @"Chưa có nội dung nào được sao chép";
+    self.empty.text = fav ? AACL(@"Chưa có mục yêu thích\nVuốt sang trái một mục trong Lịch sử để thêm")
+                          : AACL(@"Chưa có nội dung nào được sao chép");
 }
 
 - (void)onTrash {
     BOOL fav = self.seg.selectedSegmentIndex == 1;
-    [self showMenu:(fav ? @"Xoá tất cả mục yêu thích?" : @"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại.")
-           actions:@[ @{ @"t": (fav ? @"Xoá mục yêu thích" : @"Xoá lịch sử"), @"d": @YES, @"b": [^{ ClipClear(fav ? 2 : 0); } copy] } ]];
+    [self showMenu:(fav ? AACL(@"Xoá tất cả mục yêu thích?") : AACL(@"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại."))
+           actions:@[ @{ @"t": (fav ? AACL(@"Xoá mục yêu thích") : AACL(@"Xoá lịch sử")), @"d": @YES, @"b": [^{ ClipClear(fav ? 2 : 0); } copy] } ]];
 }
 
 - (void)onLong:(UILongPressGestureRecognizer *)g {
@@ -4769,10 +5246,10 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     if (ip.row >= (NSInteger)self.rows.count) return nil;
     NSMutableDictionary *it = self.rows[ip.row];
     BOOL fav = [it[@"fav"] boolValue];
-    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Xoá"
+    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:AACL(@"Xoá")
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipRemove(it); done(YES); }];
     del.image = AACGlyph(@"trash.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
-    UIContextualAction *fv = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:(fav ? @"Bỏ thích" : @"Yêu thích")
+    UIContextualAction *fv = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:(fav ? AACL(@"Bỏ thích") : AACL(@"Yêu thích"))
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipToggleFav(it); done(YES); }];
     fv.image = AACGlyph(fav ? @"heart.slash.fill" : @"heart.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
     fv.backgroundColor = UIColor.systemPinkColor;
@@ -4782,7 +5259,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tv leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.row >= (NSInteger)self.rows.count) return nil;
     NSMutableDictionary *it = self.rows[ip.row];
-    UIContextualAction *cp = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"Sao chép"
+    UIContextualAction *cp = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:AACL(@"Sao chép")
         handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) { ClipCopy(it); done(YES); }];
     cp.image = AACGlyph(@"doc.on.doc.fill", 17, UIImageSymbolWeightRegular, UIColor.whiteColor);
     cp.backgroundColor = UIColor.systemGreenColor;
@@ -4889,7 +5366,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     [self.head addSubview:self.titleL];
 
     self.starBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.starBtn.accessibilityLabel = @"Chỉ hiện mục yêu thích";
+    self.starBtn.accessibilityLabel = AACL(@"Chỉ hiện mục yêu thích");
     [self.starBtn addTarget:self action:@selector(onStar) forControlEvents:UIControlEventTouchUpInside];
     [self.head addSubview:self.starBtn];
 
@@ -4947,12 +5424,12 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 
 - (void)reload {
     self.rows = [self filteredRows:self.favMode];
-    self.titleL.text = [NSString stringWithFormat:@"%lu %@", (unsigned long)self.rows.count, self.favMode ? @"mục yêu thích" : @"mục đã chép"];
+    self.titleL.text = [NSString stringWithFormat:@"%lu %@", (unsigned long)self.rows.count, self.favMode ? AACL(@"mục yêu thích") : AACL(@"mục đã chép")];
     [self refreshGlyphs];
     [self.collection reloadData];
     self.empty.hidden = self.rows.count > 0;
-    self.empty.text = self.favMode ? @"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm"
-                                   : @"Chưa có nội dung nào được sao chép";
+    self.empty.text = self.favMode ? AACL(@"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm")
+                                   : AACL(@"Chưa có nội dung nào được sao chép");
 }
 
 - (void)onStar {
@@ -6245,8 +6722,8 @@ static void NotifyPrevCrash(int attempt) {
     }
     [ud setObject:t forKey:@"AccentColorAll_CrashNotified"];
     UIPasteboard.generalPasteboard.string = t;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lần chạy trước bị crash"
-        message:@"Nội dung lỗi đã được sao chép vào clipboard. Hãy dán và gửi để được sửa. (Cũng xem được trong Cài đặt tweak → Lỗi crash lần trước.)"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Lần chạy trước bị crash")
+        message:AACL(@"Nội dung lỗi đã được sao chép vào clipboard. Hãy dán và gửi để được sửa. (Cũng xem được trong Cài đặt tweak → Lỗi crash lần trước.)")
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [top presentViewController:ac animated:YES completion:nil];
@@ -6259,6 +6736,7 @@ static void NotifyPrevCrash(int attempt) {
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
                                                                  kClipKey: @YES, kCopyLogKey: @NO, kClipAutoKey: @YES, kClipImgKey: @YES,
                                                                  kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
+        AACLangInit();
         InstallSignals();
         InstallEH(0);
         gSafe = IsFacebookFamily();
