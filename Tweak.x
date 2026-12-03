@@ -12,6 +12,9 @@
 #include <notify.h>
 #include <mach-o/dyld.h>
 #include <CommonCrypto/CommonDigest.h>
+#if __has_include(<substrate.h>)
+#import <substrate.h>
+#endif
 
 typedef NS_ENUM(int, AACCat) { AACFill = 0, AACText = 0, AACIcon = 0, AACCount = 1 };
 
@@ -22,8 +25,8 @@ static NSString *const kCrashKey   = @"AccentColorAll_LastCrash";
 static NSString *const kKbBarKey   = @"AccentColorAll_KbShortcuts";
 static NSString *const kKbTopKey   = @"AccentColorAll_KbTopMode";
 static NSString *const kKeepAliveKey = @"AccentColorAll_KeepAlive";
-static NSString *const kClipKey      = @"AccentColorAll_Clipboard";      // Kayoko
-static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";        // CopyLog
+static NSString *const kClipKey      = @"AccentColorAll_Clipboard";
+static NSString *const kCopyLogKey   = @"AccentColorAll_CopyLog";
 static NSString *const kClipAutoKey  = @"AccentColorAll_ClipAutoPaste";
 static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
@@ -42,7 +45,6 @@ KEY(kTintWhite)
 KEY(kOrigTint) KEY(kInkOrig) KEY(kInkBase) KEY(kInkMode)
 KEY(kNoTouch) KEY(kKbBase) KEY(kKbStyle) KEY(kKbClipBtn) KEY(kKbLogBtn)
 
-// Gioi han so lan xu ly nang trong 1 giay (moi vi tri goi co bo dem rieng)
 #define RATE_LIMIT(max) ({ static CFAbsoluteTime _ws; static int _wc; \
     CFAbsoluteTime _n = CFAbsoluteTimeGetCurrent(); \
     if (_n - _ws > 1.0) { _ws = _n; _wc = 0; } \
@@ -80,12 +82,12 @@ static volatile int32_t gPending;
 static BOOL        gSafe;
 static BOOL        gKbBarOn;
 static BOOL        gKbTopOn;
-static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
-static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
-static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
+static BOOL        gClipOn, gCopyLogOn;
+static BOOL        gClipAutoPaste, gClipSaveImg;
+static BOOL        gBgDeclare, gHideSB, gHideHome;
 static const BOOL  gClipOver = YES;
 static const BOOL  gForceSug = YES;
-static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
+static int         gOwnUI;
 static __thread BOOL gTintBypass;
 
 @interface CALayer (AACPrivate)
@@ -134,7 +136,6 @@ static void InstallSignals(void) {
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 
-// Facebook/Messenger cai handler tin hieu rieng de de len handler cua minh -> cai lai dinh ky de van ghi duoc log crash
 static void ReinstallSignals(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -149,21 +150,6 @@ static void ReinstallSignals(void) {
 }
 
 static void TabBarFix(UITabBar *bar);
-
-static BOOL AACHookMsg(Class c, SEL s, IMP n, IMP *orig) {
-    if (!c || !s || !n) return NO;
-    Method m = class_getInstanceMethod(c, s);
-    if (!m) return NO;
-    IMP cur = method_getImplementation(m);
-    if (cur == n) return NO;
-    if (class_addMethod(c, s, n, method_getTypeEncoding(m))) {
-        if (orig) *orig = cur;
-    } else {
-        IMP prev = method_setImplementation(m, n);
-        if (orig) *orig = prev;
-    }
-    return YES;
-}
 
 static BOOL AACSugEligible(id t) {
     if (!gForceSug || !t) return NO;
@@ -207,21 +193,20 @@ static void AACInstallForceSuggest(void) {
         Class c = NSClassFromString(@"UITextInputTraits");
         if (c && class_getInstanceMethod(c, @selector(autocorrectionType))) {
             trDone = YES;
-            AACHookMsg(c, @selector(autocorrectionType), (IMP)new_sugTrAC, &gSugTrAC);
-            AACHookMsg(c, @selector(spellCheckingType),  (IMP)new_sugTrSC, &gSugTrSC);
+            MSHookMessageEx(c, @selector(autocorrectionType), (IMP)new_sugTrAC, &gSugTrAC);
+            MSHookMessageEx(c, @selector(spellCheckingType),  (IMP)new_sugTrSC, &gSugTrSC);
         }
     }
     if (!wkDone) {
         Class c = NSClassFromString(@"WKContentView");
         if (c && class_getInstanceMethod(c, @selector(autocorrectionType))) {
             wkDone = YES;
-            AACHookMsg(c, @selector(autocorrectionType), (IMP)new_sugWkAC, &gSugWkAC);
-            AACHookMsg(c, @selector(spellCheckingType),  (IMP)new_sugWkSC, &gSugWkSC);
+            MSHookMessageEx(c, @selector(autocorrectionType), (IMP)new_sugWkAC, &gSugWkAC);
+            MSHookMessageEx(c, @selector(spellCheckingType),  (IMP)new_sugWkSC, &gSugWkSC);
         }
     }
 }
 
-// ---- Mau ----
 static UIColor *ColorFromHex(NSString *s) {
     s = [[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
     if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
@@ -315,7 +300,7 @@ static void RefreshCache(void) {
     gKbTopOn = [d boolForKey:kKbTopKey];
     gClipOn = [d boolForKey:kClipKey];
     gCopyLogOn = [d boolForKey:kCopyLogKey];
-    if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }   // chi 1 trong 2
+    if (gClipOn && gCopyLogOn) { gCopyLogOn = NO; [d setBool:NO forKey:kCopyLogKey]; }
     gClipAutoPaste = [d boolForKey:kClipAutoKey];
     gClipSaveImg = [d boolForKey:kClipImgKey];
     gBgDeclare = [d boolForKey:kBgDeclareKey];
@@ -384,9 +369,6 @@ static BOOL IsAccentCG(CGColorRef c) {
     return NO;
 }
 
-// Lop "nen accent" hop le: mau nen hien tai that su la accent (khong tin vao co danh dau cu,
-// vi lop co the bi tai su dung / doi mau sau khi da danh dau -> icon bi tra thanh trang).
-// Them: nen phai THAT SU HIEN THI (khong an, khong trong suot, khong rong) -> neu khong icon se bi to trang tren nen sang/trang
 static BOOL FillValid(CALayer *a) {
     if (!a || !IsAccentCG(a.backgroundColor)) return NO;
     CGSize sz = a.bounds.size;
@@ -404,7 +386,6 @@ static BOOL LayerUnderFill(CALayer *l) {
     return NO;
 }
 
-// Icon nam BEN TRONG mot nen accent (chu khong chi cung cay lop) -> moi ve trang
 static BOOL LayerInsideFill(CALayer *l) {
     CALayer *p = l.superlayer;
     for (int i = 0; i < 4 && p; i++, p = p.superlayer) {
@@ -464,13 +445,11 @@ static BOOL RemapComps(CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
     return YES;
 }
 
-// ---- Xu ly pixel dung chung ----
 static inline void Unpre(const uint8_t *px, CGFloat *r, CGFloat *g, CGFloat *b) {
     CGFloat a = px[3];
     *r = fmin(1, px[0] / a); *g = fmin(1, px[1] / a); *b = fmin(1, px[2] / a);
 }
 
-// Ve anh ra bo dem RGBA premultiplied. Tra ve buffer (caller free) va context (caller release)
 static uint8_t *FlatBuf(UIImage *img, size_t *pw, size_t *ph, CGContextRef *pctx) {
     CGSize sz = img.size;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
@@ -561,7 +540,6 @@ static CGImageRef CopyTintedCG(CGImageRef src, CGColorRef color) {
     return out;
 }
 
-// ---- Ban phim ----
 static BOOL KbName(NSString *cn) {
     return [cn hasPrefix:@"UIKB"] || [cn containsString:@"Keyboard"] || [cn containsString:@"UIInputWindow"];
 }
@@ -597,7 +575,6 @@ static BOOL IsKeyboardLayer(CALayer *l) {
     return NO;
 }
 
-// Phim nen xanh (da doi accent) nam duoi bieu tuong -> khong to accent bieu tuong trang (tranh mat chu)
 static BOOL OnAccentKey(CALayer *l) {
     CGSize s = l.bounds.size;
     CALayer *p = l.superlayer;
@@ -612,9 +589,6 @@ static BOOL OnAccentKey(CALayer *l) {
     return NO;
 }
 
-// ---- Nhan dien chu tren phim Space (ten ban phim, vd. "Tieng Viet Telex") ----
-// Dua vao VI TRI: nam giua man hinh theo chieu ngang, o phan duoi cua man hinh (hang phim cuoi)
-// -> khong phu thuoc cau truc view cua ban phim.
 static BOOL KbBadName(NSString *cn) {
     return [cn containsString:@"Candidate"] || [cn containsString:@"Prediction"] ||
            [cn containsString:@"Suggestion"] || [cn containsString:@"Autocorrect"] ||
@@ -655,10 +629,6 @@ static BOOL SpaceKeyLayer(CALayer *l) {
     return SpaceGeom(pt, b.width);
 }
 
-// Phan tich anh ban phim. mode: 1 = nut xanh -> accent, 2 = bieu tuong den -> accent,
-// 3 = bieu tuong trang (dia cau, phim chu o Dark Mode...) -> accent,
-// 4 = (chi phim Space) chu trang tren nen toi/xam o Dark Mode -> chi doi phan chu sang accent, giu nguyen nen.
-// Tra ve anh moi hoac NULL.
 static CGImageRef KbRender(CGImageRef src, size_t w, size_t h, BOOL spaceOK, int *pmode) {
     uint8_t *buf = calloc(w * h, 4);
     if (!buf) return NULL;
@@ -731,8 +701,6 @@ static CGImageRef KbRender(CGImageRef src, size_t w, size_t h, BOOL spaceOK, int
     return out;
 }
 
-// Co cache theo (anh goc, phien ban accent, dark/light, co phai phim space) -> doi ngon ngu khong phai tinh lai, khong nhap nhay
-// Anh rong (> 400px, vd. chu tren phim space): chi nhan dien che do 2 (chu den); rieng phim Space (theo vi tri) con nhan 3 va 4 (chu trang)
 static CGImageRef KbRecolor(CGImageRef src, CALayer *l) {
     if (!src || !gMaster || !gOn[AACIcon]) return NULL;
     size_t w = CGImageGetWidth(src), h = CGImageGetHeight(src);
@@ -747,7 +715,7 @@ static CGImageRef KbRecolor(CGImageRef src, CALayer *l) {
         else     { if (!RATE_LIMIT(400)) return NULL; }
         int mode = 0;
         CGImageRef o = KbRender(src, w, h, spaceOK, &mode);
-        e = @[(__bridge id)src, o ? (__bridge id)o : (id)NSNull.null, @(mode)];   // giu src de dia chi khong bi tai su dung
+        e = @[(__bridge id)src, o ? (__bridge id)o : (id)NSNull.null, @(mode)];
         if (o) CGImageRelease(o);
         [gKbCache setObject:e forKey:key];
     }
@@ -759,8 +727,6 @@ static CGImageRef KbRecolor(CGImageRef src, CALayer *l) {
     return CGImageRetain((__bridge CGImageRef)e[1]);
 }
 
-// Chu/so ban phim bi dam hon accent (to 2 lan) hoac bi den (nhan voi mau den): anh da duoc to accent
-// nen contentsMultiplyColor phai la trang. Chi goi cho layer da duoc tweak to accent (kKbSrc / kContentsSrc).
 static void FixDoubleTint(CALayer *l) {
     if (!l || !gCGWhite) return;
     @try {
@@ -779,7 +745,6 @@ static void SetKbContents(CALayer *l, CGImageRef k) {
     FixDoubleTint(l);
 }
 
-// Thu lai doi mau cho layer ban phim khi layer da gan vao cay (goi tu layoutSublayers -> truoc khi hien len man hinh)
 static void KbLate(CALayer *l) {
     if (!l || !gMaster || !gOn[AACIcon] || !OnMain() || !l.superlayer) return;
     if (objc_getAssociatedObject(l, kKbSrc) || objc_getAssociatedObject(l, kContentsSrc) || objc_getAssociatedObject(l, kImgView)) return;
@@ -802,7 +767,6 @@ static void KbLate(CALayer *l) {
     CGImageRelease(k);
 }
 
-// Chu tren ban phim (label / CATextLayer): chu den -> accent; Dark Mode: chu trang 1 ky tu -> accent
 static NSString *TextOf(id s) {
     if ([s isKindOfClass:NSAttributedString.class]) return [(NSAttributedString *)s string];
     return [s isKindOfClass:NSString.class] ? s : nil;
@@ -810,7 +774,6 @@ static NSString *TextOf(id s) {
 
 static BOOL KbCol(UIColor *c, BOOL one) { return c && (IsInkColor(c) || (one && IsWhiteColor(c))); }
 
-// Mau chu tren phim Space: xam/den (hoac trang o Dark Mode), CHO PHEP trong suot mot phan (alpha >= 0.3)
 static BOOL KbGrayLum(CGFloat r, CGFloat g, CGFloat b, CGFloat a, BOOL allowLight) {
     if (a < 0.3) return NO;
     CGFloat mx = fmax(r, fmax(g, b)), mn = fmin(r, fmin(g, b));
@@ -840,7 +803,6 @@ static BOOL KbColAny(UIColor *c, BOOL space, BOOL one, UITraitCollection *tc) {
     return KbCol(c, one);
 }
 
-// Doi mau chu trong NSAttributedString (toan bo cac doan) -> tra ve ban sao da sua hoac nil neu khong can doi
 static NSMutableAttributedString *KbAttrFix(NSAttributedString *as, BOOL space, BOOL one, UITraitCollection *tc) {
     if (!as || as.length == 0 || !gColor[AACIcon]) return nil;
     __block NSMutableAttributedString *m = nil;
@@ -861,7 +823,6 @@ static CGColorRef KbTextColor(CGColorRef c, id str, CALayer *l) {
     if (!c || t.length == 0 || t.length > 40) return NULL;
     BOOL space = NO;
     if (t.length > 3) {
-        // Chu dai: chi doi khi la chu tren phim Space
         if (!l || !(IsInkCG(c) || (gDark && IsWhiteCG(c)) || KbCGSpaceCol(c, gDark)) || !SpaceKeyLayer(l)) return NULL;
         space = YES;
     }
@@ -901,7 +862,6 @@ static void KbLabelFix(UILabel *lb) {
     if (t.length == 0 || t.length > 40 || !ViewInKeyboard(lb)) return;
     BOOL space = NO;
     if (t.length > 3) {
-        // Chu dai: chi doi khi la chu tren phim Space
         if (!SpaceKeyLabel(lb)) return;
         space = YES;
     }
@@ -919,7 +879,6 @@ static void KbImageFix(UIImageView *iv) {
     if (!im || !im.CGImage || objc_getAssociatedObject(im, kKbImg) || objc_getAssociatedObject(im, kNoTouch)) return;
     if (im.isSymbolImage || im.renderingMode == UIImageRenderingModeAlwaysTemplate || im.images.count > 1) return;
     if (im.size.width > 96 || im.size.height > 96) {
-        // Anh rong: chi xu ly neu la chu tren phim Space
         if (im.size.width > 600 || im.size.height > 120 || !SpaceKeyLayer(iv.layer)) return;
     }
     if (!ViewInKeyboard(iv)) return;
@@ -934,7 +893,6 @@ static void KbImageFix(UIImageView *iv) {
     gInKbFix = NO;
 }
 
-// ---- Go bong do (shadow) tren nut/icon accent ----
 static BOOL NearControl(CALayer *l) {
     for (int i = 0; i < 4 && l; i++, l = l.superlayer) {
         NSString *cn = NSStringFromClass(l.class);
@@ -1013,7 +971,6 @@ static BOOL ShadowEligible(CALayer *l) {
     return SubtreeAccent(l, 0, &budget);
 }
 
-// Glow/vien: lop "den" nam canh lop icon trang cung kich thuoc -> an di thay vi nhuom accent
 static BOOL HasTwinSibling(CALayer *l) {
     CALayer *p = l.superlayer;
     if (!p) return NO;
@@ -1048,7 +1005,6 @@ static void MarkInk(CALayer *l) {
     }
 }
 
-// Ghi nho layer nay dang duoc to trang hay to accent (de kiem tra lai khi nen thay doi)
 static void NoteTint(CALayer *l, CGColorRef c) {
     objc_setAssociatedObject(l, kTintWhite, @(c == gCGWhite), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -1069,7 +1025,6 @@ static void ReapplyContents(CALayer *l) {
     }
 }
 
-// Icon dang bi to trang nhung nen accent da mat (hoac nguoc lai) -> to lai cho dung
 static void RecheckContents(CALayer *l) {
     NSNumber *w = objc_getAssociatedObject(l, kTintWhite);
     if (!w || !objc_getAssociatedObject(l, kContentsSrc)) return;
@@ -1163,7 +1118,6 @@ static void MarkFill(CALayer *l, UIView *v) {
     });
 }
 
-// Co danh dau VA nen hien tai that su la accent (tranh co danh dau cu khi lop bi tai su dung)
 static BOOL UnderFill(UIView *v) {
     for (int i = 0; i < 4 && v; i++) {
         CALayer *l = v.layer;
@@ -1173,7 +1127,6 @@ static BOOL UnderFill(UIView *v) {
     return NO;
 }
 
-// Dung cho getter tintColor: view phai nam BEN TRONG nen accent (dang hien thi) thi moi tra ve trang
 static BOOL TintOnFill(UIView *v) {
     UIView *p = v;
     for (int i = 0; i < 4 && p; i++, p = p.superview) {
@@ -1246,7 +1199,6 @@ static BOOL LooksLikeAvatarView(UIView *v) {
     return l.cornerRadius >= fmin(s.width, s.height) * 0.25;
 }
 
-// ---- Nut tron den co mui ten (nut gui, nut "Hien thi cau tra loi"); KHONG ap dung tren ban phim ----
 static void ArrowFixView(UIView *v, int depth) {
     if (!v || depth > 3) return;
     for (UIView *sv in [v.subviews copy]) {
@@ -1288,7 +1240,6 @@ static void TryBlack(CALayer *l) {
     CGSize sz = l.bounds.size;
     if (l.contents || objc_getAssociatedObject(l, kImgView)) return;
     BOOL round = sz.width > 0 && fabs(sz.width - sz.height) < 2 && l.cornerRadius >= sz.width * 0.45;
-    // Uu tien icon dia cau: bo xu ly nut "back/mui ten" tron tren ban phim
     BOOL arrowBtn = round && sz.width >= 10 && sz.width <= 56 && l.sublayers.count > 0 &&
                     IsBlackCG(l.backgroundColor) && !IsKeyboardLayer(l);
     if (round && sz.width >= 40 && !arrowBtn) return;
@@ -1322,7 +1273,6 @@ static void TryBlackShape(CAShapeLayer *sh) {
     sh.fillColor = CGFor(AACFill, NO);
 }
 
-// Icon trang co vien/bong den: bo vien thay vi doi sang accent
 static void StripWhiteShapeOutline(CAShapeLayer *sh) {
     if (gInTry || !gMaster || !OnMain()) return;
     CGColorRef st = sh.strokeColor;
@@ -1367,7 +1317,6 @@ static void TryBlackIconShape(CAShapeLayer *sh) {
     MarkInk(sh);
 }
 
-// ---- Hang doi kiem tra lai layer ----
 static NSHashTable *gPend;
 static volatile int32_t gHasPend;
 #define PEND_LOCK @"AACPend"
@@ -1431,8 +1380,6 @@ static void ScheduleCheck(CALayer *l, BOOL shape) {
     });
 }
 
-// ---- Bien doi anh icon (chay tren moi ung dung) ----
-// Icon trang co vien/bong den "nuong" trong anh -> xoa phan toi, giu phan trang
 static UIImage *ShadowStripImage(UIImage *img) {
     if (!img || !gMaster || !gOn[AACIcon] || !OnMain()) return img;
     if (objc_getAssociatedObject(img, kStripSrc)) return img;
@@ -1557,7 +1504,6 @@ static UIImage *BlueImageRemap(UIImage *img) {
     return out;
 }
 
-// Icon den kem chi tiet trang (vd icon Messenger) -> doi den thanh accent, giu trang
 static UIImage *DualImageRemap(UIImage *img) {
     if (!img || !gMaster || !gOn[AACIcon] || !OnMain()) return img;
     if (objc_getAssociatedObject(img, kDualSrc) || objc_getAssociatedObject(img, kBlueSrc) || objc_getAssociatedObject(img, kAccentSrc)) return img;
@@ -1624,7 +1570,7 @@ static UIImage *DualImageRemap(UIImage *img) {
 }
 
 static UIImage *IconFix(UIImage *img) {
-    if (img && objc_getAssociatedObject(img, kNoTouch)) return img;   // anh do tweak tu ve (nut thanh phim tat, thumbnail clipboard)
+    if (img && objc_getAssociatedObject(img, kNoTouch)) return img;
     return DualImageRemap(BlueImageRemap(IconRemapImage(ShadowStripImage(img))));
 }
 
@@ -1638,8 +1584,6 @@ static UIColor *IconTintFix(UIColor *c) {
     return c;
 }
 
-// ---- Dark Mode: vung accent che noi dung (anh lon bi to mau accent, vd. lop mo vien bai Threads trong Facebook) ----
-// Anh/icon nho van doi accent nhu cu; chi anh LON (> 120pt moi chieu) o Dark Mode giu nguyen mau goc.
 static BOOL BigImageView(UIView *v) {
     if (![v isKindOfClass:UIImageView.class]) return NO;
     CGSize b = v.bounds.size;
@@ -1655,7 +1599,6 @@ static void KeepInkOrig(UIImage *out, UIImage *base, UIColor *c, NSInteger mode)
     objc_setAssociatedObject(out, kInkMode, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// ImageView lon dang hien anh da bi to accent thay cho mau den goc -> to lai bang mau goc
 static void BigInkFix(UIImageView *iv) {
     if (!gDark || !gMaster || !OnMain()) return;
     CGSize b = iv.bounds.size;
@@ -1672,7 +1615,6 @@ static void BigInkFix(UIImageView *iv) {
     if (r) iv.image = r;
 }
 
-// Du phong (chi Facebook + Dark Mode): lop lon co gradient accent / multiply accent / nen accent co mask -> bo mau accent
 static BOOL gInLargeFix;
 static void LargeAccentFix(CALayer *l) {
     if (!gSafe || !gDark || !gMaster || !OnMain() || gInLargeFix || !l) return;
@@ -1706,7 +1648,6 @@ static void LargeAccentFix(CALayer *l) {
     gInLargeFix = NO;
 }
 
-// ---- Tab bar ----
 static BOOL InTabBar(UIView *v) {
     for (int i = 0; i < 10 && v; i++, v = v.superview)
         if ([v isKindOfClass:UITabBar.class]) return YES;
@@ -1762,7 +1703,6 @@ static void TabLabelFix(UILabel *lb) {
     lb.textColor = gColor[AACIcon];
 }
 
-// ---- Bang cai dat ----
 static BOOL gPanelShown;
 static BOOL gPanelPending;
 
@@ -1817,7 +1757,6 @@ static void ClipHide(BOOL restore, void (^done)(void));
 static void ClipClear(int mode);
 static void AACApplySystemBars(void);
 
-// App chu co khai bao UIBackgroundModes = audio trong Info.plist GOC (doc file tren dia, khong qua hook NSBundle)
 static BOOL HostDeclaresAudioRaw(void) {
     static int cached = -1;
     if (cached < 0) {
@@ -2030,7 +1969,6 @@ static BOOL HostDeclaresAudioRaw(void) {
     IPATweaksSetBackgroundKeepAliveEnabled(sw.isOn);
 }
 
-// Kayoko va CopyLog loai tru nhau: bat cai nay -> tu tat cai kia
 - (void)setClip:(BOOL)kayoko on:(BOOL)on {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     [d setBool:on forKey:(kayoko ? kClipKey : kCopyLogKey)];
@@ -2087,7 +2025,6 @@ static BOOL HostDeclaresAudioRaw(void) {
     [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kKbBarKey];
     gKbBarOn = sw.isOn;
     KbBarRefreshAll();
-    // Ap dung ngay: yeu cau ban phim dang mo nap lai thanh phim tat (khong can mo lai ban phim)
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             [UIApplication.sharedApplication sendAction:@selector(reloadInputViews) to:nil from:nil forEvent:nil];
@@ -2134,7 +2071,6 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)vc { [self saveColor:vc.selectedColor]; }
 @end
 
-// ---- Cong cu chan doan: giu 4 ngon 1 giay -> sao chep cay layer vao clipboard ----
 static NSString *HexCG(CGColorRef c) {
     CGFloat r, g, b, a;
     if (!CGRGBA(c, &r, &g, &b, &a)) return c ? @"?" : @"nil";
@@ -2239,7 +2175,6 @@ static void ShowPanel(int attempt) {
     return h;
 }
 
-// Cu chi cua dylib khac cung dung >= 3 ngon (long press / tap / pan / swipe)
 static BOOL AACIsThreeFingerGR(UIGestureRecognizer *o) {
     if (!o || objc_getAssociatedObject(o, kOurGR)) return NO;
     if ([o isKindOfClass:UILongPressGestureRecognizer.class]) return ((UILongPressGestureRecognizer *)o).numberOfTouchesRequired >= 3;
@@ -2249,7 +2184,6 @@ static BOOL AACIsThreeFingerGR(UIGestureRecognizer *o) {
     return NO;
 }
 
-// Uu tien cao nhat: cu chi 3 ngon cua tweak nay thang, cu chi 3 ngon cua dylib khac phai cho (bi chan)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)b {
     if (!objc_getAssociatedObject(a, kOurGR)) return NO;
     return AACIsThreeFingerGR(b);
@@ -2285,7 +2219,6 @@ static void Setup(UIWindow *w) {
     if (!OnMain()) return;
     if (!objc_getAssociatedObject(w, kGestureFlag)) {
         NSString *cn = NSStringFromClass(w.class);
-        // Gan ca len window co level cao (overlay cua dylib khac) de cu chi nay luon duoc nhan truoc
         BOOL skip = [cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"] ||
             [cn containsString:@"Shim"] || [cn containsString:@"StatusBar"];
         objc_setAssociatedObject(w, kGestureFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2320,7 +2253,6 @@ static void Setup(UIWindow *w) {
     }
 }
 
-// ================= HOOKS =================
 %hook UIWindow
 - (void)makeKeyAndVisible { %orig; Setup(self); }
 - (void)becomeKeyWindow { %orig; Setup(self); }
@@ -2332,7 +2264,6 @@ static void Setup(UIWindow *w) {
     BOOL d = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     if (d == gDark) return;
     gDark = d;
-    // Doi Light/Dark: ve lai ban phim & icon ngay voi mau tuong ung
     static BOOL pending;
     if (pending) return;
     pending = YES;
@@ -2412,7 +2343,6 @@ static void Setup(UIWindow *w) {
             CGSize s = self.bounds.size;
             if (s.width <= 64 && s.height <= 64) { n = IconShapeColor(self); inkSwap = YES; }
         }
-        // Anh cua layer nay da duoc to accent san -> multiply luon la trang (khong to 2 lan, moi phim cung 1 mau)
         if (gCGWhite && !IsWhiteCG(c) &&
             (objc_getAssociatedObject(self, kKbSrc) || objc_getAssociatedObject(self, kContentsSrc))) {
             n = gCGWhite;
@@ -2421,7 +2351,6 @@ static void Setup(UIWindow *w) {
     %orig(n ?: c);
     if (inkSwap) MarkInk(self);
 }
-// Go bong do tren nut/icon da doi sang accent
 - (void)setShadowOpacity:(float)v {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
@@ -2446,7 +2375,6 @@ static void Setup(UIWindow *w) {
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
-// Mot hook layout duy nhat: hang doi kiem tra, go bong, doi mau ban phim (chay truoc khi len man hinh -> khong nhap nhay)
 - (void)layoutSublayers {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
@@ -2527,7 +2455,7 @@ static void Setup(UIWindow *w) {
     AAC_DEPTH_SCOPE;
     UIColor *n = gMaster ? ColorRemap(c, AACText, NULL) : nil;
     %orig(n ?: c);
-    if (self.window) KbLabelFix(self);     // nhan phim (vd. nhan phim Space) doi mau ngay, khong cho layout
+    if (self.window) KbLabelFix(self);
 }
 - (void)setText:(NSString *)t {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
@@ -2797,7 +2725,6 @@ static void Setup(UIWindow *w) {
                 (double)MIN(w, h) / (double)MAX(w, h) < 0.6;
     BOOL monoOK = !skip && !InBackdropLayer(self) && CGImageIsBlackMono(cg) == 1;
     if (!monoOK) {
-        // Ban phim: nut xanh / icon den / icon trang (dia cau, phim chu Dark Mode) -> accent, xu ly dong bo
         BOOL kbSize = notShape && w >= 8 && h >= 8 && w <= 1600 && h <= 500 && s.width <= 800 && s.height <= 240;
         if (kbSize && !objc_getAssociatedObject(self, kImgView) && IsKeyboardLayer(self)) {
             CGImageRef k = KbRecolor(cg, self);
@@ -2830,9 +2757,6 @@ static void Setup(UIWindow *w) {
 %end
 %end
 
-// ---- Thanh nut Hoan tac / Lam lai / Sao chep / Cat / Dan canh phim dia cau (nguyen ly ActionBar) ----
-// Khong phu thuoc UIKeyboardGetSafeDeviceIdiom: tu them UIStackView vao UIKeyboardDockView va gui
-// copy:/cut:/paste: toi first responder qua -[UIApplication sendAction:to:nil], nen khong dung API rieng tu cua iOS.
 KEY(kKbBarView)
 static NSHashTable *gDocks;
 static __weak UIResponder *gGrabbed;
@@ -2883,7 +2807,6 @@ static void KbHideKeyboard(void) {
     [fr resignFirstResponder];
 }
 
-// Sao chep: co chon -> chep phan chon; khong chon -> chep TOAN BO noi dung o nhap (Copy All)
 static NSString *KbTextToCopy(UIResponder *fr, BOOL *hadSel) {
     *hadSel = NO;
     if (![fr conformsToProtocol:@protocol(UITextInput)]) return nil;
@@ -2909,7 +2832,7 @@ static void KbCopyAll(void) {
     UIResponder *fr = KbFirstResponder();
     BOOL hadSel = NO;
     NSString *str = KbTextToCopy(fr, &hadSel);
-    if (hadSel) {   // co vung chon: dung copy: he thong de giu dinh dang, that bai thi chep chu thuong
+    if (hadSel) {
         NSInteger cc = UIPasteboard.generalPasteboard.changeCount;
         BOOL ok = [app sendAction:@selector(copy:) to:nil from:nil forEvent:nil];
         if (ok && UIPasteboard.generalPasteboard.changeCount != cc) return;
@@ -2918,19 +2841,12 @@ static void KbCopyAll(void) {
         UIPasteboard.generalPasteboard.string = str;
         return;
     }
-    // Du phong: o nhap khong theo UITextInput -> chon het roi copy:
     if (![app sendAction:@selector(copy:) to:nil from:nil forEvent:nil]) {
         [app sendAction:@selector(selectAll:) to:nil from:nil forEvent:nil];
         [app sendAction:@selector(copy:) to:nil from:nil forEvent:nil];
     }
 }
 
-// ---- Hoan tac / Lam lai (sua loi nhieu app khong hoat dong) ----
-// 1) Uu tien NSUndoManager cua o nhap. Voi UITextField/UITextView kiem tra noi dung THAT SU doi sau khi goi;
-//    neu khong doi (app tat/xoa undo, undo manager cua window bi "treo" hanh dong cu...) -> dung lich su rieng.
-// 2) Lich su rieng: chup noi dung o nhap khi thay doi (thong bao + hen gio 0.5s khi ban phim hien),
-//    go lien tuc (< 1s) gop thanh 1 buoc; khoi phuc bang replaceRange:withText: chi tren doan khac biet
-//    -> app van nhan su kien sua chu (nut Gui, dem ky tu... cap nhat dung).
 static __weak UIResponder *gUndoFr;
 static NSMutableArray<NSString *> *gUndoPast;
 static NSMutableArray<NSString *> *gUndoFuture;
@@ -2957,7 +2873,7 @@ static NSString *KbDocText(UIResponder *fr) {
             return tv.text ?: @"";
         }
         if (![fr conformsToProtocol:@protocol(UITextInput)]) return nil;
-        if ([NSStringFromClass(fr.class) hasPrefix:@"WK"]) return nil;   // WebKit: undo bat dong bo, dung undo manager cua web
+        if ([NSStringFromClass(fr.class) hasPrefix:@"WK"]) return nil;
         id<UITextInput> ti = (id<UITextInput>)fr;
         UITextPosition *b = ti.beginningOfDocument, *e = ti.endOfDocument;
         if (!b || !e || [ti offsetFromPosition:b toPosition:e] > 60000) return nil;
@@ -3017,7 +2933,6 @@ static BOOL KbCanUndoRedo(UIResponder *fr, BOOL redo) {
     return NO;
 }
 
-// Dua noi dung o nhap ve "target": chi thay doan khac nhau (giu nguyen dau/cuoi), dat con tro sau doan vua thay
 static BOOL KbUndoApplyText(UIResponder *fr, NSString *target, NSUndoManager *um) {
     if (!target || ![fr conformsToProtocol:@protocol(UITextInput)]) return NO;
     NSString *cur = KbDocText(fr);
@@ -3026,7 +2941,6 @@ static BOOL KbUndoApplyText(UIResponder *fr, NSString *target, NSUndoManager *um
     NSUInteger cl = cur.length, tl = target.length, mn = MIN(cl, tl), p = 0, s = 0;
     while (p < mn && [cur characterAtIndex:p] == [target characterAtIndex:p]) p++;
     while (s < mn - p && [cur characterAtIndex:cl - 1 - s] == [target characterAtIndex:tl - 1 - s]) s++;
-    // khong cat ngang ky tu ghep (emoji, dau tieng Viet to hop)
     if (p < cl) p = MIN(p, [cur rangeOfComposedCharacterSequenceAtIndex:p].location);
     if (p < tl) p = MIN(p, [target rangeOfComposedCharacterSequenceAtIndex:p].location);
     NSUInteger ce = cl - s, te = tl - s;
@@ -3047,7 +2961,7 @@ static BOOL KbUndoApplyText(UIResponder *fr, NSString *target, NSUndoManager *um
     if (!rg) return NO;
     BOOL ok = YES;
     gUndoApplying = YES;
-    if (um) [um disableUndoRegistration];   // khong de undo manager cua app ghi lai buoc nay (tranh bi "lam lai" nguoc)
+    if (um) [um disableUndoRegistration];
     @try { [ti replaceRange:rg withText:rep]; } @catch (__unused id x) { ok = NO; }
     if (um) [um enableUndoRegistration];
     gUndoApplying = NO;
@@ -3076,7 +2990,7 @@ static void KbUndoRedo(BOOL redo) {
                 if (um.groupingLevel > 0) [um endUndoGrouping];
                 [um redo];
             } else {
-                [um undo];   // undo tu dong dong nhom dang mo (groupingLevel == 1)
+                [um undo];
             }
         } @catch (__unused id x) { ok = NO; }
         gUndoApplying = NO;
@@ -3087,7 +3001,6 @@ static void KbUndoRedo(BOOL redo) {
             return;
         }
     }
-    // Du phong: lich su rieng
     if (!fr || fr != gUndoFr || !gUndoCur) return;
     NSMutableArray<NSString *> *from = redo ? gUndoFuture : gUndoPast;
     NSMutableArray<NSString *> *to = redo ? gUndoPast : gUndoFuture;
@@ -3121,7 +3034,7 @@ static void KbUndoRedo(BOOL redo) {
             case 4: [app sendAction:@selector(cut:)   to:nil from:nil forEvent:nil]; break;
             case 5: {
                 BOOL ok = [app sendAction:@selector(paste:) to:nil from:nil forEvent:nil];
-                if (!ok) {   // du phong: o nhap khong nhan paste: -> tu chen noi dung clipboard
+                if (!ok) {
                     NSString *str = UIPasteboard.generalPasteboard.string;
                     UIResponder *fr = KbFirstResponder();
                     if (str.length && [fr conformsToProtocol:@protocol(UIKeyInput)]) [(id<UIKeyInput>)fr insertText:str];
@@ -3139,7 +3052,6 @@ static void KbUndoRedo(BOOL redo) {
     } @catch (__unused id x) {}
     KbBarUpdateStatesSoon();
 }
-// tag 20 = Kayoko, 21 = CopyLog
 - (void)clip:(UIControl *)b {
     @try {
         [[UIImpactFeedbackGenerator new] impactOccurred];
@@ -3148,10 +3060,6 @@ static void KbUndoRedo(BOOL redo) {
 }
 @end
 
-// ---- Mau nut thanh phim tat ----
-// st: 0 = binh thuong, 1 = khong co tac vu (mo nhat, nhu nut Lam lai trong anh mau),
-//     2 = dang bat (B/I/U cua doan dang chon) -> mau nhan, 3 = nut tren dock (cung tong voi qua dia cau)
-// Anh duoc ve san mau (AlwaysOriginal) va gan kNoTouch -> cac hook doi mau accent khong dong vao.
 static UIColor *KbStateColor(int st, BOOL dk, UITraitCollection *tc) {
     if (st == 2) {
         UIColor *a = gColor[0] ? [gColor[0] resolvedColorWithTraitCollection:tc] : nil;
@@ -3225,7 +3133,6 @@ static UIStackView *KbMakeBar(void) {
     return sv;
 }
 
-// Thu thap cac view nho (icon qua dia cau, nut ben phai) trong dock theo toa do cua dock
 static void KbCollectItems(UIView *root, UIView *dock, NSArray *skips, int depth, NSMutableArray *out) {
     if (depth > 6) return;
     for (UIView *v in root.subviews) {
@@ -3241,7 +3148,6 @@ static void KbCollectItems(UIView *root, UIView *dock, NSArray *skips, int depth
     }
 }
 
-// Cac view cua tweak tren dock (khong tinh la nut he thong khi do vi tri)
 static NSArray *KbDockSkips(UIView *dock) {
     NSMutableArray *a = [NSMutableArray new];
     id o;
@@ -3251,9 +3157,6 @@ static NSArray *KbDockSkips(UIView *dock) {
     return a;
 }
 
-// ---- Bieu tuong Kayoko (net vien) / CopyLog (to dac) o goc phai dock ----
-// Lay qua dia cau lam chuan: cung kieu SF Symbol (symbolConfiguration cua anh qua dia cau neu co),
-// cung khung kich thuoc (anh duoc thu vao dung khung anh qua dia cau) va cung tam doc (cung hang).
 @interface AACDockIcon : UIControl
 @property (nonatomic, strong) UIImageView *iv;
 @property (nonatomic, copy) NSString *sym;
@@ -3300,7 +3203,7 @@ static void KbDockIconRender(AACDockIcon *ic, UIImage *globe, CGSize glyph) {
     UITraitCollection *tc = ic.traitCollection;
     BOOL dk = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
     UIImageSymbolConfiguration *cfg = (globe.isSymbolImage && globe.symbolConfiguration) ? globe.symbolConfiguration : nil;
-    BOOL acc = gMaster && gOn[AACIcon] && gColor[AACIcon];   // ban phim dang to mau nhan -> qua dia cau mau nhan
+    BOOL acc = gMaster && gOn[AACIcon] && gColor[AACIcon];
     NSInteger code = (dk ? 1 : 0) | (cfg ? 2 : 0) | (acc ? 4 : 0) | ((NSInteger)lround(glyph.height * 4) << 3) |
                      ((NSInteger)lround(glyph.width * 4) << 13) | ((NSInteger)gVersion << 23);
     if (ic.iv.image && ic.styleCode == code) return;
@@ -3319,12 +3222,10 @@ static void KbDockIconRender(AACDockIcon *ic, UIImage *globe, CGSize glyph) {
     ic.iv.image = o;
 }
 
-// Dat bieu tuong: Kayoko o vi tri doi xung qua dia cau (goc phai), CopyLog ngay ben trai.
-// Co nut mic o goc phai -> lui sang trai nut mic. Tra ve minX cua bieu tuong trai nhat (CGFLOAT_MAX neu khong co).
 static CGFloat KbClipPlace(UIView *dock) {
     AACDockIcon *ky = objc_getAssociatedObject(dock, kKbClipBtn);
     AACDockIcon *cl = objc_getAssociatedObject(dock, kKbLogBtn);
-    if (gClipOn && gCopyLogOn) gCopyLogOn = NO;   // khong cho 2 nut cung luc
+    if (gClipOn && gCopyLogOn) gCopyLogOn = NO;
     if (!gClipOn && ky) { [ky removeFromSuperview]; objc_setAssociatedObject(dock, kKbClipBtn, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ky = nil; }
     if (!gCopyLogOn && cl) { [cl removeFromSuperview]; objc_setAssociatedObject(dock, kKbLogBtn, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); cl = nil; }
     if (!gClipOn && !gCopyLogOn) return CGFLOAT_MAX;
@@ -3359,7 +3260,6 @@ static CGFloat KbClipPlace(UIView *dock) {
         BOOL better  = nearer || (!farther && ((img && !gImg) || (img == gImg && area < gArea)));
         if (gx == CGFLOAT_MAX || better) { gx = mx; gy = CGRectGetMidY(f); gArea = area; gImg = img; gRect = f; gView = it[@"v"]; }
     }
-    // Khung anh = khung anh qua dia cau (gioi han hop ly neu chi tim thay nut chua anh)
     CGSize glyph = CGSizeMake(24, 24);
     if (gImg && gRect.size.width >= 12 && gRect.size.height >= 12)
         glyph = CGSizeMake(MIN(36.0, gRect.size.width), MIN(36.0, gRect.size.height));
@@ -3406,7 +3306,6 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     NSMutableArray *items = [NSMutableArray new];
     KbCollectItems(dock, dock, KbDockSkips(dock), 0, items);
     CGFloat cy = b.size.height / 2.0, left = 64.0, right = b.size.width - 12.0;
-    // Qua dia cau = view ben trai ngoai cung; neu nhieu view cung vi tri (nut + icon) thi lay icon (UIImageView) nho nhat
     CGFloat bestX = CGFLOAT_MAX, bestArea = CGFLOAT_MAX, rmin = CGFLOAT_MAX;
     BOOL bestImg = NO;
     for (NSDictionary *it in items) {
@@ -3434,14 +3333,11 @@ static void KbBarPlace(UIView *dock, CGFloat clipMinX) {
     [dock bringSubviewToFront:bar];
 }
 
-// ---- Dang TrollPad: Hoan tac/Lam lai/Dan ben trai, B/I/U ben phai hang goi y tu (nhu anh mau) ----
 KEY(kKbTopL) KEY(kKbTopR) KEY(kKbTopOrig) KEY(kKbTopTry)
 static NSHashTable *gTops;
 static BOOL gTopHooked;
 static void (*orig_topLayout)(id, SEL);
 
-// Ve lai SF Symbol vao khung vuong co dinh, can theo tam hien thi thuc te cua net ve (bo qua khoang trong/baseline
-// cua tung symbol), de B/I/U/hoan tac/dan nam cung mot truc ngang.
 static UIImage *KbCenteredSymbol(NSString *name, CGFloat pt) {
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightRegular];
     UIImage *img = [UIImage systemImageNamed:name withConfiguration:cfg];
@@ -3463,7 +3359,7 @@ static UIImage *KbCenteredSymbol(NSString *name, CGFloat pt) {
     CGContextRelease(ctx); free(buf);
     if (maxX < minX || maxY < minY) return img;
     CGFloat cx = ((CGFloat)(minX + maxX + 1) / 2.0) / scale;
-    CGFloat cy = ((CGFloat)(minY + maxY + 1) / 2.0) / scale;   // du lieu bitmap di tu tren xuong, khop he toa do UIKit
+    CGFloat cy = ((CGFloat)(minY + maxY + 1) / 2.0) / scale;
     CGFloat S = ceil(pt * 1.8);
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.scale = scale; fmt.opaque = NO;
@@ -3506,7 +3402,6 @@ static UIStackView *KbMakeGroup(NSArray<NSNumber *> *tags) {
     return sv;
 }
 
-// Tam doc trung binh cua cac chu goi y (UILabel) trong hang goi y, theo toa do cua P
 static void KbLabelMids(UIView *root, UIView *P, UIView *skipA, UIView *skipB, int depth, CGFloat *sum, int *cnt) {
     if (depth > 7) return;
     for (UIView *v in root.subviews) {
@@ -3519,7 +3414,6 @@ static void KbLabelMids(UIView *root, UIView *P, UIView *skipA, UIView *skipB, i
     }
 }
 
-// Du phong: chu goi y ve bang CATextLayer
 static void KbTextLayerMids(CALayer *root, CALayer *P, CALayer *skipA, CALayer *skipB, int depth, CGFloat *sum, int *cnt) {
     if (depth > 8) return;
     for (CALayer *l in root.sublayers) {
@@ -3532,7 +3426,6 @@ static void KbTextLayerMids(CALayer *root, CALayer *P, CALayer *skipA, CALayer *
     }
 }
 
-// Tam doc cua cac vach ngan cach giua cac goi y (view rong <= 2.5pt): trung voi tam chu goi y
 static void KbSeparatorMids(UIView *root, UIView *P, UIView *skipA, UIView *skipB, int depth, CGFloat *sum, int *cnt) {
     if (depth > 7) return;
     for (UIView *v in root.subviews) {
@@ -3583,27 +3476,26 @@ static void KbTopPlace(UIView *P) {
     CGRect pb = P.bounds;
     CGFloat bw = 36.0, gw = bw * 3.0, h = MIN(pb.size.height, 36.0);
     CGFloat sum = 0; int cnt = 0;
-    KbSeparatorMids(P, P, L, R, 0, &sum, &cnt);            // 1) vach ngan cach giua cac goi y
-    if (!cnt) KbSeparatorLayerMids(P.layer, P.layer, L.layer, R.layer, 0, &sum, &cnt);   // vach la CALayer
-    if (!cnt) KbLabelMids(P, P, L, R, 0, &sum, &cnt);      // 2) UILabel cua chu goi y
+    KbSeparatorMids(P, P, L, R, 0, &sum, &cnt);
+    if (!cnt) KbSeparatorLayerMids(P.layer, P.layer, L.layer, R.layer, 0, &sum, &cnt);
+    if (!cnt) KbLabelMids(P, P, L, R, 0, &sum, &cnt);
     if (!cnt) KbTextLayerMids(P.layer, P.layer, L.layer, R.layer, 0, &sum, &cnt);
     CGFloat cy = pb.size.height / 2.0;
-    if (cnt) cy = sum / cnt;                               // cung hang voi chu goi y
-    else {                                                 // du phong: tam doc cua khung chua cac o goi y
+    if (cnt) cy = sum / cnt;
+    else {
         for (UIView *sv in P.subviews) {
             if (sv == L || sv == R || sv.hidden) continue;
             NSValue *o = objc_getAssociatedObject(sv, kKbTopOrig);
             CGRect f = o ? o.CGRectValue : sv.frame;
-            if (f.size.width >= pb.size.width * 0.8 && f.size.height >= 20) { cy = CGRectGetMidY(f) + 3.0; break; }   // chu goi y nam thap hon tam khung ~3pt
+            if (f.size.width >= pb.size.width * 0.8 && f.size.height >= 20) { cy = CGRectGetMidY(f) + 3.0; break; }
         }
     }
-    static const CGFloat kTopNudge = 0.0;   // nang icon len (pt); doi so nay neu can lech them
-    CGFloat cc = cy - kTopNudge;                  // tam icon sau khi nang
-    h = MAX(24.0, MIN(h, 2.0 * cc));              // giu khung nut trong P de van nhan duoc cham
+    static const CGFloat kTopNudge = 0.0;
+    CGFloat cc = cy - kTopNudge;
+    h = MAX(24.0, MIN(h, 2.0 * cc));
     CGFloat y = cc - h / 2.0;
     L.frame = CGRectMake(6.0, y, gw, h);
     R.frame = CGRectMake(pb.size.width - gw - 6.0, y, gw, h);
-    // Thu hep phan goi y vao giua de khong bi de len
     CGFloat inset = gw + 10.0;
     for (UIView *sv in P.subviews) {
         if (sv == L || sv == R || sv.hidden) continue;
@@ -3614,7 +3506,6 @@ static void KbTopPlace(UIView *P) {
         }
     }
     [P bringSubviewToFront:L]; [P bringSubviewToFront:R];
-    // Dam bao cham duoc vao nut: hang goi y va cac view cha khong duoc tat tuong tac
     L.userInteractionEnabled = YES; R.userInteractionEnabled = YES;
     int up = 0;
     for (UIView *a = P; a && up < 8; a = a.superview, up++) a.userInteractionEnabled = YES;
@@ -3641,7 +3532,6 @@ static void new_topLayout(id self, SEL _cmd) {
     @try { KbTopPlace((UIView *)self); } @catch (__unused id x) {}
 }
 
-// Tim view hang goi y tu (QuickType) nam cung ban phim voi dock
 static UIView *KbFindPrediction(UIView *v, UIView *dock, int depth) {
     if (depth > 8) return nil;
     for (UIView *c in v.subviews) {
@@ -3664,10 +3554,7 @@ static UIView *KbFindTop(UIView *dock) {
 }
 
 static void KbBarRefreshAll(void) {
-    for (UIView *d in [gDocks allObjects]) {
-        objc_setAssociatedObject(d, kKbTopTry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [d setNeedsLayout];
-    }
+    for (UIView *d in [gDocks allObjects]) [d setNeedsLayout];
     for (UIView *t in [gTops allObjects]) { KbTopPlace(t); [t setNeedsLayout]; }
 }
 
@@ -3688,15 +3575,14 @@ static void new_dockLayout(id self, SEL _cmd) {
                 [gTops addObject:P];
                 if (!gTopHooked && P.class != UIView.class) {
                     gTopHooked = YES;
-                    AACHookMsg(P.class, @selector(layoutSubviews), (IMP)new_topLayout, (IMP *)&orig_topLayout);
-                    AACHookMsg(P.class, @selector(hitTest:withEvent:), (IMP)new_topHit, (IMP *)&orig_topHit);
+                    MSHookMessageEx(P.class, @selector(layoutSubviews), (IMP)new_topLayout, (IMP *)&orig_topLayout);
+                    MSHookMessageEx(P.class, @selector(hitTest:withEvent:), (IMP)new_topHit, (IMP *)&orig_topHit);
                 }
                 KbTopPlace(P);
                 return;
             }
-            // Chua co hang goi y: thu lai vai lan, trong luc do dung dang thuong
             NSNumber *tr = objc_getAssociatedObject(dock, kKbTopTry);
-            if (tr.intValue < 8) {
+            if (tr.intValue < 4) {
                 objc_setAssociatedObject(dock, kKbTopTry, @(tr.intValue + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 __weak UIView *wd = dock;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wd setNeedsLayout]; });
@@ -3706,8 +3592,6 @@ static void new_dockLayout(id self, SEL _cmd) {
     } @catch (__unused id x) {}
 }
 
-// Nhan cham o muc UIWindow cho dang TrollPad: hang goi y co the nuot/huy cham truoc khi toi nut,
-// nen tu tim nut duoi ngon tay va chay hanh dong, sau do nuot cham de khong chon nham goi y.
 static void (*orig_winSend)(id, SEL, UIEvent *);
 static __weak UITouch *gSwallow;
 static CFAbsoluteTime gLastTouch;
@@ -3752,9 +3636,9 @@ static void new_winSend(id self, SEL _cmd, UIEvent *event) {
 }
 
 static void InstallDockBar(void) {
-    AACHookMsg(UIWindow.class, @selector(sendEvent:), (IMP)new_winSend, (IMP *)&orig_winSend);
+    MSHookMessageEx(UIWindow.class, @selector(sendEvent:), (IMP)new_winSend, (IMP *)&orig_winSend);
     Class c = NSClassFromString(@"UIKeyboardDockView");
-    if (!c) {   // du phong: tim lop co ten chua "KeyboardDock" la con cua UIView
+    if (!c) {
         unsigned int n = 0;
         Class *list = objc_copyClassList(&n);
         for (unsigned int i = 0; i < n; i++) {
@@ -3765,17 +3649,11 @@ static void InstallDockBar(void) {
         free(list);
     }
     if (!c) return;
-    AACHookMsg(c, @selector(layoutSubviews), (IMP)new_dockLayout, (IMP *)&orig_dockLayout);
+    MSHookMessageEx(c, @selector(layoutSubviews), (IMP)new_dockLayout, (IMP *)&orig_dockLayout);
 }
 
-// =====================================================================================
-// TRANG THAI NUT THANH PHIM TAT
-// Nut khong co tac vu -> mo nhat (Hoan tac khi chua go gi, Lam lai khi chua hoan tac, Dan khi clipboard rong,
-// Cat khi chua chon chu...). B/I/U -> mau nhan khi doan dang chon (hoac kieu go hien tai) co dinh dang do.
-// Cap nhat: sau moi lan bam, khi chu thay doi, khi clipboard doi va hen gio 0.5s khi ban phim dang hien.
-// =====================================================================================
 static BOOL gPbHas;
-static CGRect gKbEnd;          // khung ban phim (toa do man hinh), rong = ban phim dang an
+static CGRect gKbEnd;
 static CFAbsoluteTime gPbChecked;
 static NSTimer *gKbTimer;
 static BOOL gKbUpdPending;
@@ -3785,7 +3663,7 @@ static void KbPbRefresh(BOOL force) {
     if (!force && now - gPbChecked < 2.0) return;
     gPbChecked = now;
     @try {
-        UIPasteboard *pb = UIPasteboard.generalPasteboard;   // hasStrings/hasImages/hasURLs khong hien thong bao "da dan"
+        UIPasteboard *pb = UIPasteboard.generalPasteboard;
         gPbHas = pb.hasStrings || pb.hasImages || pb.hasURLs;
     } @catch (__unused id x) {}
 }
@@ -3802,7 +3680,6 @@ static BOOL KbAttrsHas(NSDictionary *a, NSInteger tag) {
     return (tr & (tag == 9 ? UIFontDescriptorTraitBold : UIFontDescriptorTraitItalic)) != 0;
 }
 
-// Doan dang chon (hoac kieu go tai con tro) co dinh dang B/I/U khong
 static BOOL KbFmtOn(UIResponder *fr, NSInteger tag) {
     NSAttributedString *as = nil;
     NSDictionary *typing = nil;
@@ -3921,17 +3798,6 @@ static void KbBarUpdateStatesSoon(void) {
     });
 }
 
-// =====================================================================================
-// BANG TAM: KAYOKO & COPYLOG — hai tinh nang rieng, bat/tat rieng, dung chung du lieu lich su
-// Viet lai tu tinh nang cua Kayoko (com.mlgm.kayoko 5.1.2) va CopyLog (me.tomt000.copylog 1.7.1):
-// hai goi goc chay trong SpringBoard + daemon nen khong nhung nguyen dylib vao app duoc.
-//   • Kayoko : bang danh sach (gio ben trai, the noi dung ben phai), tab Lich su / Yeu thich, thung rac,
-//              vuot trai Yeu thich/Xoa, vuot phai Sao chep, giu de xem thao tac.
-//   • CopyLog: tieu de "N muc da chep" + ngoi sao (loc yeu thich), the noi dung vuot ngang tung the.
-//   • Ca 2 bang de len ban phim (giu hang phim tat TrollPad neu co), cham ra ngoai / vuot xuong de dong.
-//   • Cham 1 muc -> sao chep + tu dong dan vao o dang nhap.
-// Lich su luu tai Library/Application Support/AACClip (rieng tung app).
-// =====================================================================================
 static NSMutableArray<NSMutableDictionary *> *gClip;
 static BOOL gClipLoaded;
 static NSInteger gClipLastCount = -1;
@@ -3998,7 +3864,6 @@ static void ClipTrim(void) {
     if (drop.count) [gClip removeObjectsAtIndexes:drop];
 }
 
-// Dua muc len dau danh sach (muc moi / muc vua dung lai)
 static void ClipInsertTop(NSMutableDictionary *it) {
     it[@"ts"] = @([NSDate date].timeIntervalSince1970);
     [gClip removeObjectIdenticalTo:it];
@@ -4028,7 +3893,7 @@ static void ClipAddImage(UIImage *img) {
         CGSize px = CGSizeMake(use.size.width * sc, use.size.height * sc);
         if (px.width < 1 || px.height < 1) return;
         CGFloat mx = MAX(px.width, px.height);
-        if (mx > 2048) {   // anh qua lon -> thu nho de tiet kiem bo nho
+        if (mx > 2048) {
             CGFloat k = 2048 / mx;
             CGSize ns = CGSizeMake(floor(px.width * k), floor(px.height * k));
             UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
@@ -4059,9 +3924,6 @@ static void ClipAddImage(UIImage *img) {
     });
 }
 
-// Doc bang tam he thong. user = NO (thong bao doi bang tam): chi doc khi vua co cham/phim trong app
-// (nguoi dung tu sao chep trong app -> khong hien hop thoai "Cho phep dan").
-// user = YES (mo bang): doc ca noi dung chep tu app khac (iOS co the hoi "Cho phep dan").
 static void ClipCheckPasteboard(BOOL user) {
     if (!(gClipOn || gCopyLogOn) || !OnMain() || gClipWriting) return;
     @try {
@@ -4085,7 +3947,6 @@ static UIImage *ClipImageFull(NSDictionary *it) {
     return [UIImage imageWithContentsOfFile:[ClipDir() stringByAppendingPathComponent:n]];
 }
 
-// Anh de hien thi (thu nho, co cache) — gan kNoTouch de cac hook doi mau khong dong vao
 static UIImage *ClipDisplayImage(NSDictionary *it) {
     NSString *n = it[@"img"];
     if (![n isKindOfClass:NSString.class] || !n.length) return nil;
@@ -4133,7 +3994,6 @@ static NSString *ClipAgo(double ts) {
     return [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]];
 }
 
-// Gio cho cot trai cua Kayoko: hom nay "22:08", hom qua "Hôm qua", cu hon "dd/MM"
 static NSString *ClipTimeShort(double ts) {
     if (ts <= 0) return @"";
     static NSDateFormatter *fT, *fD, *fY;
@@ -4150,7 +4010,6 @@ static NSString *ClipTimeShort(double ts) {
     return [fY stringFromDate:d];
 }
 
-// Tieu de the CopyLog: ten mien neu la lien ket, nguoc lai "Văn bản" / "Hình ảnh"
 static NSString *ClipTitle(NSDictionary *it) {
     NSString *t = it[@"t"];
     if (![t isKindOfClass:NSString.class]) return @"Hình ảnh";
@@ -4179,7 +4038,6 @@ static void ClipToggleFav(NSMutableDictionary *it) {
     ClipNotify();
 }
 
-// mode: 0 = xoa lich su (giu yeu thich), 1 = xoa tat ca, 2 = chi xoa muc yeu thich
 static void ClipClear(int mode) {
     ClipLoad();
     NSMutableIndexSet *drop = [NSMutableIndexSet new];
@@ -4202,12 +4060,11 @@ static void ClipWritePasteboard(NSDictionary *it) {
             UIImage *im = ClipImageFull(it);
             if (im) pb.image = im;
         }
-        gClipLastCount = pb.changeCount;   // tu ghi -> khong ghi lai vao lich su lan nua
+        gClipLastCount = pb.changeCount;
     } @catch (__unused id x) {}
     gClipWriting = NO;
 }
 
-// SF Symbol ve san mau (khong bi hook tintColor doi sang mau nhan)
 static UIImage *AACGlyph(NSString *name, CGFloat pt, UIImageSymbolWeight w, UIColor *c) {
     UIImage *im = [UIImage systemImageNamed:name withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:w]];
     if (!im) return nil;
@@ -4221,12 +4078,11 @@ static UIImage *AACGlyph(NSString *name, CGFloat pt, UIImageSymbolWeight w, UICo
     return o;
 }
 
-// ---- Che do "nam tren ban phim": cua so rieng, chi nhan cham trong vung bang (ngoai vung -> xuyen xuong) ----
 @interface AACClipWindow : UIWindow
 @property (nonatomic, assign) CGRect panelRect;
 @end
 @implementation AACClipWindow
-- (BOOL)_canAffectStatusBarAppearance { return NO; }   // khong de bang doi trang thai thanh trang thai cua app
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e { return CGRectContainsPoint(self.panelRect, p); }
 @end
 
@@ -4238,9 +4094,9 @@ static UIImage *AACGlyph(NSString *name, CGFloat pt, UIImageSymbolWeight w, UICo
 @end
 
 @class AACPanelVC;
-static AACPanelVC *gClipVC;            // bang dang mo
-static AACClipWindow *gClipWin;        // chi dung o che do nam tren ban phim
-static int gClipKind;                  // 1 = Kayoko, 2 = CopyLog
+static AACPanelVC *gClipVC;
+static AACClipWindow *gClipWin;
+static int gClipKind;
 static __weak UIResponder *gClipTarget;
 static __weak UIWindow *gClipTargetWin;
 
@@ -4268,11 +4124,10 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     ClipHide(YES, ^{ ClipPasteInto(snap); KbBarUpdateStatesSoon(); });
 }
 
-// ---- Lop chung cho 2 bang (mau theo he thong sang/toi nhu giao dien iOS) ----
 @interface AACPanelVC : UIViewController
 @property (nonatomic, strong) UIVisualEffectView *panel;
 @property (nonatomic, copy) NSArray *rows;
-@property (nonatomic, assign) BOOL floating;             // YES = nam tren ban phim (cach 2pt), NO = de len ban phim
+@property (nonatomic, assign) BOOL floating;
 @property (nonatomic, assign) UIUserInterfaceStyle lastStyle;
 @property (nonatomic, strong) UIControl *menuDim;
 @property (nonatomic, strong) NSArray *menuBlocks;
@@ -4294,7 +4149,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 @implementation AACPanelVC
 
 - (BOOL)prefersStatusBarHidden { return gHideSB; }
-- (CGFloat)cornerRadiusValue { return 28; }   // khop goc bo cua ban phim iOS moi
+- (CGFloat)cornerRadiusValue { return 28; }
 - (void)reload {}
 - (void)refreshGlyphs {}
 - (void)layoutContent:(CGSize)size {}
@@ -4306,7 +4161,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     self.panel.clipsToBounds = YES;
     self.panel.layer.cornerRadius = self.floating ? 20 : [self cornerRadiusValue];
     self.panel.layer.cornerCurve = kCACornerCurveContinuous;
-    if (self.floating) {   // the noi kieu iOS: vien mo + bong nhe
+    if (self.floating) {
         self.view.layer.shadowColor = UIColor.blackColor.CGColor;
         self.view.layer.shadowOpacity = 0.18;
         self.view.layer.shadowRadius = 18;
@@ -4377,8 +4232,6 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     return r;
 }
 
-// Bang thao tac kieu action sheet cua iOS, ve NGAY TRONG bang (hop thoai he thong se bi ban phim che)
-// acts: @[ @{@"t": tieu de, @"d": @YES neu la thao tac xoa, @"b": block} ]
 - (void)showMenu:(NSString *)title actions:(NSArray<NSDictionary *> *)acts {
     [self closeMenu];
     CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height;
@@ -4486,7 +4339,6 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 }
 @end
 
-// =========================== KAYOKO ===========================
 @interface AACKayokoCell : UITableViewCell
 @property (nonatomic, strong) UILabel *timeL;
 @property (nonatomic, strong) UIView *card;
@@ -4707,7 +4559,6 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 }
 @end
 
-// =========================== COPYLOG ===========================
 @interface AACCopyLogCell : UICollectionViewCell
 @property (nonatomic, strong) UIView *head;
 @property (nonatomic, strong) UIView *body;
@@ -4917,7 +4768,6 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     ClipUse(self.rows[ip.item], gClipAutoPaste);
 }
 
-// Vuot ngang dung lai dung tung the (the ke ben lo ra 2 mep)
 - (void)scrollViewWillEndDragging:(UIScrollView *)sv withVelocity:(CGPoint)v targetContentOffset:(inout CGPoint *)t {
     CGFloat step = self.flow.itemSize.width + self.flow.minimumLineSpacing;
     if (step <= 1 || !self.rows.count) return;
@@ -4927,9 +4777,6 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
 }
 @end
 
-// ---- Vi tri bang ----
-// De len ban phim: dung vung ban phim (giu hang phim tat TrollPad o tren neu co).
-// Nam tren ban phim: the bo tron cach mep tren ban phim 2pt.
 static CGRect ClipHostFrame(UIView *sup, BOOL floating) {
     CGRect sb = sup.bounds;
     CGFloat W = sb.size.width, H = sb.size.height;
@@ -4975,7 +4822,6 @@ static void ClipLayoutHost(BOOL animated) {
     if (!vc.floating) [sup bringSubviewToFront:h];
 }
 
-// ---- De len ban phim: cua so ban phim co the tu xu ly hitTest -> uu tien bang cua tweak ----
 static UIView *(*orig_kbHit)(id, SEL, CGPoint, UIEvent *);
 static Class gKbHitClass;
 static UIView *new_kbHit(id self, SEL _cmd, CGPoint pt, UIEvent *ev) {
@@ -4996,7 +4842,7 @@ static UIView *new_kbHit(id self, SEL _cmd, CGPoint pt, UIEvent *ev) {
 static void ClipHookKbHit(Class c) {
     if (gKbHitClass || !c) return;
     gKbHitClass = c;
-    AACHookMsg(c, @selector(hitTest:withEvent:), (IMP)new_kbHit, (IMP *)&orig_kbHit);
+    MSHookMessageEx(c, @selector(hitTest:withEvent:), (IMP)new_kbHit, (IMP *)&orig_kbHit);
 }
 
 static void ClipNotify(void) {
@@ -5009,7 +4855,6 @@ static void ClipNotify(void) {
     });
 }
 
-// restore = YES: tra focus ve o nhap ban dau neu can
 static void ClipHide(BOOL restore, void (^done)(void)) {
     AACPanelVC *vc = gClipVC;
     if (!vc) { if (done) done(); return; }
@@ -5058,10 +4903,9 @@ static void ClipOpen(int kind, UIWindow *kbWin) {
     AACPanelVC *vc = kind == 2 ? (AACPanelVC *)[AACCopyLogVC new] : (AACPanelVC *)[AACKayokoVC new];
     vc.floating = !over;
     if (over) {
-        // Gan bang vao CHINH cua so ban phim -> nam tren cac phim (iOS ve ban phim tren moi cua so cua app)
         gOwnUI++;
         ClipHookKbHit(kbWin.class);
-        UIView *v = vc.view;   // nap view (viewDidLoad)
+        UIView *v = vc.view;
         objc_setAssociatedObject(v, kNoTouch, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v.layer, kNoTouch, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [kbWin addSubview:v];
@@ -5095,7 +4939,6 @@ static void ClipToggle(int kind, UIWindow *kbWin) {
     ClipOpen(kind, kbWin);
 }
 
-// Cham vao app (ngoai bang) -> dong bang. Cham tren ban phim / hop thoai he thong khong dong.
 static void ClipOutsideTouch(UIWindow *w, UIEvent *e) {
     if (!gClipVC || !w || w == gClipWin) return;
     if (w.windowLevel > UIWindowLevelNormal + 1) return;
@@ -5109,7 +4952,6 @@ static void ClipOutsideTouch(UIWindow *w, UIEvent *e) {
     }
 }
 
-// ---- Theo doi ban phim / chu / bang tam ----
 static void KbInstallObservers(void) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     NSOperationQueue *mq = NSOperationQueue.mainQueue;
@@ -5131,7 +4973,7 @@ static void KbInstallObservers(void) {
     [nc addObserverForName:UIKeyboardDidHideNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         gKbEnd = CGRectZero;
         KbTimerStop();
-        if (gClipVC) ClipHide(NO, nil);   // ban phim dong -> dong bang
+        if (gClipVC) ClipHide(NO, nil);
     }];
     void (^began)(NSNotification *) = ^(NSNotification *n) {
         if ([n.object isKindOfClass:UIResponder.class]) KbUndoTrack((UIResponder *)n.object);
@@ -5158,24 +5000,11 @@ static void KbInstallObservers(void) {
     }];
 }
 
-// =====================================================================================
-// DUY TRÌ NỀN (Background)
-// Trích xuất trực tiếp từ IPATweaksPlusVH.dylib (slice arm64) — dịch 1:1 từ mã máy:
-//   • class  IPATweaksBackgroundKeepAliveService   (29 method, dylib 0x5a628–0x5bab0)
-//   • hàm    IPATweaksBackgroundKeepAliveBootstrap / RefreshBackgroundKeepAlive / IsBackgroundKeepAliveRunning
-//   • hook   -[AVAudioSession setActive:error:] / setActive:withOptions:error:        (dylib 0x5bee0, 0x5bfa0)
-//   • hooks  Immortalizer: -[UIApplication applicationState], NSNotificationCenter post*,
-//            UNUserNotificationCenter setDelegate: / willPresent, app/scene delegate  (dylib 0x9fbc–0xad10)
-// Khác bản gốc duy nhất: (1) key bật/tắt dùng kKeepAliveKey của Tweak.x thay vì
-// "IPATweaksPlus_Immortalizer_Enabled"; (2) AVAudioSession/AVAudioPlayer được lấy lúc chạy
-// (NSClassFromString + dlopen AVFAudio) để không phải thêm framework vào Makefile.
-// =====================================================================================
 
 static NSString *const kIPATweaksImmortalizerAltKey = @"immortalized";
 static NSString *const kIPATweaksPrefsNotify        = @"com.sergy.immortalizerjailed.updateprefs";
 static NSString *const kIPATweaksAVCategoryPlayback = @"AVAudioSessionCategoryPlayback";
 
-// ---- AVFoundation lấy lúc chạy (không link trực tiếp) ----
 @protocol IPATweaksAudioSession <NSObject>
 - (NSString *)category;
 - (BOOL)setCategory:(NSString *)category withOptions:(NSUInteger)options error:(NSError **)outError;
@@ -5209,9 +5038,6 @@ static id<IPATweaksAudioSession> IPATweaksAudioSessionShared(void) {
 static void IPATweaksRefreshBackgroundKeepAlive(void);
 static void IPATweaksReadImmortalizerPrefs(void);
 
-// =====================================================================================
-// IPATweaksBackgroundKeepAliveService
-// =====================================================================================
 @interface IPATweaksBackgroundKeepAliveService : NSObject
 @property (nonatomic, strong) id<IPATweaksAudioPlayer> audioPlayer;
 @property (nonatomic, strong) NSTimer *timer;
@@ -5239,14 +5065,14 @@ static void IPATweaksReadImmortalizerPrefs(void);
 
 @implementation IPATweaksBackgroundKeepAliveService
 
-+ (instancetype)sharedInstance {                                   // 0x5a628 / 0x5a668
++ (instancetype)sharedInstance {
     static IPATweaksBackgroundKeepAliveService *shared;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ shared = [[IPATweaksBackgroundKeepAliveService alloc] init]; });
     return shared;
 }
 
-- (instancetype)init {                                             // 0x5a694
+- (instancetype)init {
     self = [super init];
     if (self) {
         _bgTask = UIBackgroundTaskInvalid;
@@ -5265,20 +5091,20 @@ static void IPATweaksReadImmortalizerPrefs(void);
     return self;
 }
 
-- (void)dealloc {                                                  // 0x5a88c
+- (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self.timer invalidate];
     [self endBackgroundAssertion];
     [self stopPlayingSilentAudio];
 }
 
-- (BOOL)isRunning {                                                // 0x5a954
+- (BOOL)isRunning {
     return self.playbackRunning;
 }
 
-- (void)applyEnabled:(BOOL)enabled {                               // 0x5a960
+- (void)applyEnabled:(BOOL)enabled {
     if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self applyEnabled:enabled]; });   // block 0x5ab20
+        dispatch_async(dispatch_get_main_queue(), ^{ [self applyEnabled:enabled]; });
         return;
     }
     if (enabled) {
@@ -5298,11 +5124,11 @@ static void IPATweaksReadImmortalizerPrefs(void);
     }
 }
 
-- (void)userDefaultsDidChange:(NSNotification *)n {                // 0x5ab38
+- (void)userDefaultsDidChange:(NSNotification *)n {
     IPATweaksRefreshBackgroundKeepAlive();
 }
 
-- (void)startTimer {                                               // 0x5ab84
+- (void)startTimer {
     [self.timer invalidate];
     [self beginBackgroundAssertion];
     self.timer = [NSTimer timerWithTimeInterval:0.35 target:self selector:@selector(timerFired) userInfo:nil repeats:YES];
@@ -5310,14 +5136,14 @@ static void IPATweaksReadImmortalizerPrefs(void);
     [self startPlayingSilentAudio];
 }
 
-- (void)stopTimer {                                                // 0x5acb4
+- (void)stopTimer {
     [self endBackgroundAssertion];
     [self stopPlayingSilentAudio];
     [self.timer invalidate];
     self.timer = nil;
 }
 
-- (void)timerFired {                                               // 0x5ad2c
+- (void)timerFired {
     if (!self.isImmortalized) return;
     if (self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) [self beginBackgroundAssertion];
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
@@ -5349,14 +5175,14 @@ static void IPATweaksReadImmortalizerPrefs(void);
     if (old && old != UIBackgroundTaskInvalid && old != taskId) [app endBackgroundTask:old];
 }
 
-- (void)endBackgroundAssertion {                                   // 0x5b170
+- (void)endBackgroundAssertion {
     if (self.bgTask != UIBackgroundTaskInvalid && self.bgTask != 0) {
         [UIApplication.sharedApplication endBackgroundTask:self.bgTask];
         self.bgTask = UIBackgroundTaskInvalid;
     }
 }
 
-- (void)startPlayingSilentAudio {                                  // 0x5b230
+- (void)startPlayingSilentAudio {
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
     [session setActive:YES error:nil];
@@ -5675,13 +5501,13 @@ static void IPATweaksReadImmortalizerPrefs(void);
     }
 }
 
-- (void)stopPlayingSilentAudio {                                   // 0x5b4b4
+- (void)stopPlayingSilentAudio {
     [self.audioPlayer stop];
     self.audioPlayer = nil;
     self.playbackRunning = NO;
 }
 
-- (void)handleAudioInterruption:(NSNotification *)n {              // 0x5b520
+- (void)handleAudioInterruption:(NSNotification *)n {
     if (!self.isImmortalized) return;
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
@@ -5690,7 +5516,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
     self.playbackRunning = [self.audioPlayer isPlaying];
 }
 
-- (void)handleRouteChange:(NSNotification *)n {                    // 0x5b634
+- (void)handleRouteChange:(NSNotification *)n {
     if (!self.isImmortalized) return;
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
@@ -5699,13 +5525,13 @@ static void IPATweaksReadImmortalizerPrefs(void);
     self.playbackRunning = [self.audioPlayer isPlaying];
 }
 
-- (void)handleMediaServicesReset:(NSNotification *)n {             // 0x5b788
+- (void)handleMediaServicesReset:(NSNotification *)n {
     if (!self.isImmortalized) return;
     self.audioPlayer = nil;
     [self startPlayingSilentAudio];
 }
 
-- (void)applicationDidEnterBackground:(NSNotification *)n {        // 0x5b7e0
+- (void)applicationDidEnterBackground:(NSNotification *)n {
     if (!self.isImmortalized) return;
     [self beginBackgroundAssertion];
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
@@ -5715,7 +5541,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
     [self startPlayingSilentAudio];
 }
 
-- (void)applicationWillResignActive:(NSNotification *)n {          // 0x5b918
+- (void)applicationWillResignActive:(NSNotification *)n {
     if (!self.isImmortalized) return;
     [self beginBackgroundAssertion];
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
@@ -5725,14 +5551,13 @@ static void IPATweaksReadImmortalizerPrefs(void);
     [self startPlayingSilentAudio];
 }
 
-- (void)applicationDidBecomeActive:(NSNotification *)n {           // 0x5ba50
+- (void)applicationDidBecomeActive:(NSNotification *)n {
     IPATweaksRefreshBackgroundKeepAlive();
 }
 
 @end
 
-// ---- Refresh / Bootstrap / IsRunning (dylib 0x5ab3c, 0x5bae0, 0x5bcd8) ----
-static void IPATweaksApplyKeepAliveFromPrefs(void) {               // block 0x5bc1c
+static void IPATweaksApplyKeepAliveFromPrefs(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     BOOL on = [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
     [[IPATweaksBackgroundKeepAliveService sharedInstance] applyEnabled:on];
@@ -5747,7 +5572,6 @@ static BOOL IPATweaksIsBackgroundKeepAliveRunning(void) {
     return [[IPATweaksBackgroundKeepAliveService sharedInstance] isRunning];
 }
 
-// Hook AVAudioSession: khi service đang chạy, chặn mọi lệnh setActive:NO (dylib 0x5bee0 / 0x5bfa0)
 static IMP gKAOrigSetActive;
 static IMP gKAOrigSetActiveOpts;
 
@@ -5767,7 +5591,7 @@ static BOOL IPATweaksHook_setActiveOpts(id self, SEL _cmd, BOOL active, NSUInteg
     return gKAOrigSetActiveOpts ? ((BOOL (*)(id, SEL, BOOL, NSUInteger, NSError **))gKAOrigSetActiveOpts)(self, _cmd, active, opts, err) : YES;
 }
 
-static void IPATweaksInstallAudioSessionHooks(void) {              // block 0x5be48
+static void IPATweaksInstallAudioSessionHooks(void) {
     Class c = IPATweaksAVClass("AVAudioSession");
     if (!c) return;
     Method m = class_getInstanceMethod(c, sel_registerName("setActive:error:"));
@@ -5782,7 +5606,6 @@ static void IPATweaksInstallAudioSessionHooks(void) {              // block 0x5b
     }
 }
 
-// Chờ UIApplication tồn tại (20ms/lần, tối đa 750 lần) rồi áp dụng (dylib 0x5bb68)
 static void IPATweaksKeepAlivePoll(NSUInteger attempt) {
     if (UIApplication.sharedApplication) {
         IPATweaksRefreshBackgroundKeepAlive();
@@ -5795,7 +5618,7 @@ static void IPATweaksKeepAlivePoll(NSUInteger attempt) {
     }
 }
 
-static void IPATweaksBackgroundKeepAliveBootstrap(void) {          // 0x5bae0 / block 0x5bb18
+static void IPATweaksBackgroundKeepAliveBootstrap(void) {
     static dispatch_once_t once, hooksOnce;
     dispatch_once(&once, ^{
         dispatch_once(&hooksOnce, ^{ IPATweaksInstallAudioSessionHooks(); });
@@ -5803,22 +5626,19 @@ static void IPATweaksBackgroundKeepAliveBootstrap(void) {          // 0x5bae0 / 
     });
 }
 
-// =====================================================================================
-// Immortalizer runtime hooks (dylib 0x9f84–0xad10)
-// =====================================================================================
 
 
 typedef struct { __unsafe_unretained Class cls; SEL sel; IMP orig; } IPATweaksIMHookEntry;
 
 static IMP  gIMOrigAppState, gIMOrigPostName, gIMOrigPost, gIMOrigSetDelegate, gIMOrigWillPresent;
-static BOOL gIMInBackground;                 // dylib 0x333130
-static BOOL gIMEnabled;                      // dylib 0x333140
-static NSUInteger gIMSuppressed;             // dylib 0x333138
-static NSSet *gIMBgNames;                    // dylib 0x333100
-static IPATweaksIMHookEntry gIMHooks[32];    // dylib 0x333160
-static NSUInteger gIMHookCount;              // dylib 0x333158
+static BOOL gIMInBackground;
+static BOOL gIMEnabled;
+static NSUInteger gIMSuppressed;
+static NSSet *gIMBgNames;
+static IPATweaksIMHookEntry gIMHooks[32];
+static NSUInteger gIMHookCount;
 
-static BOOL IPATweaksIMIsSuppressedName(NSString *name) {          // 0xaa44 / block 0xaac0
+static BOOL IPATweaksIMIsSuppressedName(NSString *name) {
     if (!name) return NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -5838,12 +5658,12 @@ static void IPATweaksIMTrackState(NSString *name) {
         gIMInBackground = NO;
 }
 
-static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {       // 0xa1b0
+static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {
     if (gIMEnabled) return UIApplicationStateActive;
     return gIMOrigAppState ? ((NSInteger (*)(id, SEL))gIMOrigAppState)(self, _cmd) : UIApplicationStateActive;
 }
 
-static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {   // 0xa210
+static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {
     IPATweaksIMTrackState(name);
     if (gIMEnabled && IPATweaksIMIsSuppressedName(name)) {
         gIMSuppressed++;
@@ -5852,7 +5672,7 @@ static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, i
     }
 }
 
-static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {                          // 0xa34c
+static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {
     if (n) IPATweaksIMTrackState(n.name);
     if (gIMEnabled && n && IPATweaksIMIsSuppressedName(n.name)) {
         gIMSuppressed++;
@@ -5861,9 +5681,9 @@ static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *
     }
 }
 
-static void IPATweaksIMHook_willPresent(id self, SEL _cmd, id center, id notification, void (^handler)(NSUInteger)) {   // 0xab38
+static void IPATweaksIMHook_willPresent(id self, SEL _cmd, id center, id notification, void (^handler)(NSUInteger)) {
     if (gIMEnabled && gIMInBackground == YES) {
-        handler(0x13);          // Badge | Sound | Banner
+        handler(0x13);
     } else if (gIMOrigWillPresent) {
         ((void (*)(id, SEL, id, id, id))gIMOrigWillPresent)(self, _cmd, center, notification, handler);
     } else {
@@ -5871,7 +5691,7 @@ static void IPATweaksIMHook_willPresent(id self, SEL _cmd, id center, id notific
     }
 }
 
-static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {                                        // 0xa53c
+static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {
     if (gIMOrigSetDelegate) ((void (*)(id, SEL, id))gIMOrigSetDelegate)(self, _cmd, delegate);
     if (!delegate) return;
     Method m = class_getInstanceMethod([delegate class], sel_registerName("userNotificationCenter:willPresentNotification:withCompletionHandler:"));
@@ -5882,8 +5702,6 @@ static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {       
     method_setImplementation(m, (IMP)IPATweaksIMHook_willPresent);
 }
 
-// Hook chung cho delegate/scene delegate: applicationWillResignActive:, applicationDidEnterBackground:,
-// sceneWillResignActive:, sceneDidEnterBackground:  (dylib 0xac1c)
 static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
     if (gIMEnabled) { gIMSuppressed++; return; }
     Class cls = object_getClass(self);
@@ -5895,7 +5713,7 @@ static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
     }
 }
 
-static void IPATweaksIMHookInstanceMethod(id obj, SEL sel) {                                                      // 0xa82c
+static void IPATweaksIMHookInstanceMethod(id obj, SEL sel) {
     if (!obj || !sel || gIMHookCount > 0x1f) return;
     Class cls = object_getClass(obj);
     if (!cls) return;
@@ -5913,7 +5731,7 @@ static void IPATweaksIMHookInstanceMethod(id obj, SEL sel) {                    
     gIMHookCount++;
 }
 
-static void IPATweaksIMInstallDelegateHooks(void) {                                                               // 0xa614
+static void IPATweaksIMInstallDelegateHooks(void) {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return;
     id del = app.delegate;
@@ -5934,7 +5752,6 @@ static void IPATweaksIMInstallDelegateHooks(void) {                             
     }
 }
 
-// Đọc cấu hình rồi áp dụng (dylib 0xa940). Bỏ phần cập nhật FloatingButtonWindow vì Tweak.x không có nút nổi.
 static void IPATweaksReadImmortalizerPrefs(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     gIMEnabled = [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
@@ -5942,7 +5759,7 @@ static void IPATweaksReadImmortalizerPrefs(void) {
 }
 
 static void IPATweaksPrefsDarwinCallback(CFNotificationCenterRef c, void *o, CFNotificationName n, const void *obj, CFDictionaryRef u) {
-    IPATweaksReadImmortalizerPrefs();                                                                             // 0xa610
+    IPATweaksReadImmortalizerPrefs();
 }
 
 static void IPATweaksReplaceMethod(Class c, SEL sel, IMP imp, IMP *orig) {
@@ -5952,7 +5769,7 @@ static void IPATweaksReplaceMethod(Class c, SEL sel, IMP imp, IMP *orig) {
     method_setImplementation(m, imp);
 }
 
-static void IPATweaksInstallImmortalizerRuntimeHooks(void) {              // 0x9f84 / block 0x9fbc
+static void IPATweaksInstallImmortalizerRuntimeHooks(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         IPATweaksReplaceMethod(objc_getClass("UIApplication"), sel_registerName("applicationState"),
@@ -5984,7 +5801,6 @@ static void IPATweaksInstallImmortalizerRuntimeHooks(void) {              // 0x9
     });
 }
 
-// Bật/tắt từ công tắc cài đặt (dylib 0x17120): ghi cả 2 key, đồng bộ, báo Darwin notify rồi refresh
 static void IPATweaksSetBackgroundKeepAliveEnabled(BOOL on) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     [d setBool:on forKey:kKeepAliveKey];
@@ -5995,13 +5811,6 @@ static void IPATweaksSetBackgroundKeepAliveEnabled(BOOL on) {
 }
 
 
-// =====================================================================================
-// AN THANH TRANG THAI / THANH HOME (muc Hanh vi)
-// Hook prefersStatusBarHidden / prefersHomeIndicatorAutoHidden tren UIViewController va MOI lop con trong
-// app co override (lop cua app thuong tu tra ve NO) bang IMP rieng cho tung lop (goi dung ban goc cua lop do).
-// Chi cai khi nguoi dung bat 1 trong 2 muc. App dung UIViewControllerBasedStatusBarAppearance = NO -> dung
-// -[UIApplication setStatusBarHidden:] (goi qua runtime) va chan app tu hien lai.
-// =====================================================================================
 static BOOL gBarHooksDone;
 
 static BOOL AACIsVCClass(Class c) {
@@ -6045,7 +5854,6 @@ static void AACInstallBarHooks(void) {
     for (NSString *n in @[@"UIViewController", @"UINavigationController", @"UITabBarController",
                           @"UISplitViewController", @"UIPageViewController"])
         AACScanBarClass(NSClassFromString(n), seen);
-    // Cac lop trong ban than app (file thuc thi + framework nam trong .app)
     NSString *bp = NSBundle.mainBundle.bundlePath;
     NSString *tail = [[bp.stringByDeletingLastPathComponent lastPathComponent] stringByAppendingPathComponent:bp.lastPathComponent];
     const char *needle = tail.UTF8String;
@@ -6059,7 +5867,6 @@ static void AACInstallBarHooks(void) {
         for (unsigned int j = 0; j < nc; j++) AACScanBarClass(objc_getClass(names[j]), seen);
         free(names);
     }
-    // Che do cu (khong theo view controller)
     Class ac = UIApplication.class;
     SEL l1 = sel_registerName("setStatusBarHidden:");
     Method m1 = class_getInstanceMethod(ac, l1);
@@ -6108,12 +5915,6 @@ static void AACApplySystemBars(void) {
     }
 }
 
-// =====================================================================================
-// KHAI BAO CHAY NEN KHONG CAN SUA Info.plist
-// Bo sung UIBackgroundModes = audio vao infoDictionary / objectForInfoDictionaryKey: cua main bundle
-// (trong bo nho). Cac thanh phan trong app doc Info.plist (UIKit, AVFAudio, SDK cua app...) se thay app da
-// khai bao nen am thanh. Gioi han: quyen chay nen cap he thong do iOS cap theo Info.plist da ky cua IPA.
-// =====================================================================================
 static __unsafe_unretained NSBundle *gMainBundleRef;
 
 static NSArray *AACPatchedModes(id orig) {
@@ -6149,7 +5950,6 @@ static NSDictionary *AACPatchedInfo(NSDictionary *d) {
 }
 %end
 
-// ---- Khoi tao ----
 static BOOL IsFacebookFamily(void) {
     NSBundle *b = NSBundle.mainBundle;
     NSString *bid = [b.bundleIdentifier lowercaseString] ?: @"";
@@ -6203,8 +6003,6 @@ static void ClearCrash(void) {
     if (sp) [NSFileManager.defaultManager removeItemAtPath:sp error:nil];
 }
 
-// Lan truoc bi crash: tu sao chep log vao clipboard (1 lan cho moi log) va bao cho nguoi dung,
-// de gui log ngay ca khi app sap truoc khi kip mo bang cai dat.
 static void NotifyPrevCrash(int attempt) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     NSString *t = PeekCrash();
@@ -6242,7 +6040,6 @@ static void NotifyPrevCrash(int attempt) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
         KbInstallObservers();
-        // An thanh trang thai / Home: cai som (vong lap dau) roi ap dung lai khi cua so da hien
         dispatch_async(dispatch_get_main_queue(), ^{ @try { AACApplySystemBars(); } @catch (__unused id x) {} });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             @try { AACApplySystemBars(); } @catch (__unused id x) {}
@@ -6250,7 +6047,6 @@ static void NotifyPrevCrash(int attempt) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             @try { NotifyPrevCrash(0); } @catch (__unused id x) {}
         });
-        // Duy trì nền (trích từ IPATweaksPlus dylib): bootstrap service + hook Immortalizer
         IPATweaksBackgroundKeepAliveBootstrap();
         dispatch_async(dispatch_get_main_queue(), ^{ IPATweaksInstallImmortalizerRuntimeHooks(); });
     }
