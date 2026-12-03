@@ -83,8 +83,8 @@ static BOOL        gKbTopOn;
 static BOOL        gClipOn, gCopyLogOn;                     // Kayoko / CopyLog
 static BOOL        gClipAutoPaste, gClipSaveImg;            // dung chung cho 2 bang
 static BOOL        gBgDeclare, gHideSB, gHideHome;          // Hanh vi
-static const BOOL  gClipOver = YES;                         // bang luon de len ban phim
-static const BOOL  gForceSug = YES;                         // ep hien thanh goi y / tu goi y: luon bat
+static const BOOL  gClipOver = YES;
+static const BOOL  gForceSug = YES;
 static int         gOwnUI;                                  // > 0: bang cua tweak dang nam trong cua so ban phim
 static __thread BOOL gTintBypass;
 
@@ -150,7 +150,6 @@ static void ReinstallSignals(void) {
 
 static void TabBarFix(UITabBar *bar);
 
-// ---- Hook runtime thuan (khong can CydiaSubstrate -> build GitHub khong loi, IPA sideload chay duoc) ----
 static BOOL AACHookMsg(Class c, SEL s, IMP n, IMP *orig) {
     if (!c || !s || !n) return NO;
     Method m = class_getInstanceMethod(c, s);
@@ -158,18 +157,14 @@ static BOOL AACHookMsg(Class c, SEL s, IMP n, IMP *orig) {
     IMP cur = method_getImplementation(m);
     if (cur == n) return NO;
     if (class_addMethod(c, s, n, method_getTypeEncoding(m))) {
-        if (orig) *orig = cur;                       // phuong thuc ke thua tu lop cha
+        if (orig) *orig = cur;
     } else {
-        IMP prev = method_setImplementation(m, n);   // lop co phuong thuc rieng
+        IMP prev = method_setImplementation(m, n);
         if (orig) *orig = prev;
     }
     return YES;
 }
 
-// ---- EP HIEN THANH GOI Y (QuickType) / TU GOI Y ----
-// Nhieu app dat autocorrectionType / spellCheckingType = No -> iOS an thanh goi y -> dang TrollPad khong co cho de nut.
-// Doi No -> Yes o 3 cho: UITextField/UITextView (Logos ben duoi), lop UITextInputTraits (ban phim doc tu day),
-// va WKContentView (o nhap trong web). Bo qua o mat khau, email, URL, so/dien thoai, ma OTP, ten dang nhap.
 static BOOL AACSugEligible(id t) {
     if (!gForceSug || !t) return NO;
     @try {
@@ -199,7 +194,7 @@ static IMP gSugTrAC, gSugTrSC, gSugWkAC, gSugWkSC;
 #define AAC_SUG_FN(NAME, ORIG) \
 static NSInteger NAME(id self, SEL _cmd) { \
     NSInteger o = ORIG ? ((NSInteger (*)(id, SEL))ORIG)(self, _cmd) : 0; \
-    return (o == 1 && AACSugEligible(self)) ? 2 : o;   /* 1 = No, 2 = Yes */ \
+    return (o == 1 && AACSugEligible(self)) ? 2 : o; \
 }
 AAC_SUG_FN(new_sugTrAC, gSugTrAC)
 AAC_SUG_FN(new_sugTrSC, gSugTrSC)
@@ -217,7 +212,7 @@ static void AACInstallForceSuggest(void) {
         }
     }
     if (!wkDone) {
-        Class c = NSClassFromString(@"WKContentView");   // chi co khi app da nap WebKit
+        Class c = NSClassFromString(@"WKContentView");
         if (c && class_getInstanceMethod(c, @selector(autocorrectionType))) {
             wkDone = YES;
             AACHookMsg(c, @selector(autocorrectionType), (IMP)new_sugWkAC, &gSugWkAC);
@@ -3670,7 +3665,7 @@ static UIView *KbFindTop(UIView *dock) {
 
 static void KbBarRefreshAll(void) {
     for (UIView *d in [gDocks allObjects]) {
-        objc_setAssociatedObject(d, kKbTopTry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // cho phep tim lai hang goi y
+        objc_setAssociatedObject(d, kKbTopTry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [d setNeedsLayout];
     }
     for (UIView *t in [gTops allObjects]) { KbTopPlace(t); [t setNeedsLayout]; }
@@ -5119,7 +5114,7 @@ static void KbInstallObservers(void) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     NSOperationQueue *mq = NSOperationQueue.mainQueue;
     [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
-        AACInstallForceSuggest();   // WKContentView co the nap muon
+        AACInstallForceSuggest();
     }];
     [nc addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         NSValue *v = n.userInfo[UIKeyboardFrameEndUserInfoKey];
@@ -5343,8 +5338,6 @@ static void IPATweaksReadImmortalizerPrefs(void);
     UIBackgroundTaskIdentifier old = self.bgTask;
     __weak IPATweaksBackgroundKeepAliveService *weakSelf = self;
     __block UIBackgroundTaskIdentifier taskId = UIBackgroundTaskInvalid;
-    // Het gio nen: PHAI ket thuc tac vu ngay. Ban cu tao tac vu moi voi handler nil -> het gio iOS tu dong
-    // tat app (nguoi dung quay lai thay app bi nap lai). Neu am thanh nen that su duoc cap, timerFired se tao lai.
     taskId = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
         IPATweaksBackgroundKeepAliveService *strongSelf = weakSelf;
         UIBackgroundTaskIdentifier t = taskId;
