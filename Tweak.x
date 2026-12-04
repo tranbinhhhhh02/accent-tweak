@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <CoreText/CoreText.h>
 #import <objc/runtime.h>
 #import <math.h>
 #include <execinfo.h>
@@ -369,6 +370,8 @@ static NSDictionary *AACLangEnglish(void) {
         @"Chưa có bản dịch nào để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc để chuỗi được dịch.": @"There are no translations to export yet. Run “Pre-translate all strings” or use the app for a while so strings get translated.",
         @"Không xuất được": @"Export failed",
         @"Không thể ghi tệp dịch.": @"The translation file could not be written.",
+        @"Dịch sâu (SwiftUI, CoreText, chuỗi Swift ngắn)": @"Deep translation (SwiftUI, CoreText, short Swift strings)",
+        @"Quét cả chuỗi Swift nhỏ trong mã máy, dịch chữ SwiftUI và chuỗi tra bảng ngôn ngữ. Tắt nếu ứng dụng hiển thị lỗi.": @"Also scans small Swift strings inside machine code, translates SwiftUI text and localization lookups. Turn off if the app shows glitches.",
         };
     });
     return t;
@@ -620,6 +623,7 @@ static void AACInstallForceSuggest(void) {
 // ============================================================================
 
 static NSString *const kExtOnKey    = @"AccentColorAll_ExtTransOn";
+static NSString *const kExtDeepKey  = @"AccentColorAll_ExtTransDeep";
 static NSString *const kExtDylibKey = @"AccentColorAll_ExtTransDylib";
 static NSString *const kExtDylibsKey = @"AccentColorAll_ExtTransDylibs";
 
@@ -646,6 +650,8 @@ static NSMutableDictionary *gExtFailed;
 static BOOL gExtBusy, gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked;
 static uint32_t gExtScanCount;
 static NSMapTable *gExtClsMemo;
+static BOOL gExtDeep;
+static __weak id gExtTypingView;
 static __thread int gExtEditDepth;
 
 static id AACExtLock(void) {
@@ -886,6 +892,157 @@ static void AACExtAddString(NSString *s, NSMutableSet *out) {
     else if (out.count < 6000 && AACExtLatinPhrase(s)) [out addObject:s];
 }
 
+// ---- quét sâu: chuỗi nhỏ của Swift (≤15 byte) nằm ngay trong mã máy, chuỗi nằm ngoài __cstring/__ustring
+
+// (w0, w1) là hai từ 64-bit của một Swift small string: w0 = 8 byte đầu, w1 = 7 byte sau + (cờ | độ dài) ở byte cao nhất
+static void AACExtDecodeSmall(uint64_t w0, uint64_t w1, NSMutableSet *out) {
+    uint8_t top = (uint8_t)(w1 >> 56);
+    uint8_t hi = top & 0xF0;
+    unsigned cnt = top & 0x0F;
+    if ((hi != 0xA0 && hi != 0xE0) || cnt == 0 || cnt > 15) return;
+    if (cnt < 8 && (w0 >> (8 * cnt)) != 0) return;
+    uint64_t body = w1 & 0x00FFFFFFFFFFFFFFULL;
+    uint64_t keep = cnt > 8 ? ((cnt - 8 >= 7) ? 0x00FFFFFFFFFFFFFFULL : ((1ULL << (8 * (cnt - 8))) - 1)) : 0;
+    if (body & ~keep) return;
+    uint8_t b[16];
+    for (int i = 0; i < 8; i++) b[i] = (uint8_t)(w0 >> (8 * i));
+    for (int i = 0; i < 7; i++) b[8 + i] = (uint8_t)(w1 >> (8 * i));
+    for (unsigned i = 0; i < cnt; i++) {
+        if (b[i] == 0) return;
+        if (hi == 0xE0 && (b[i] < 0x20 || b[i] >= 0x7F)) return;
+    }
+    if (out.count >= 14000) return;
+    NSString *s = [[NSString alloc] initWithBytes:b length:cnt encoding:NSUTF8StringEncoding];
+    if (!s.length) return;
+    if (hi == 0xE0) {
+        if (AACExtLatinPhrase(s)) [out addObject:s];
+    } else if (AACExtHasForeign(s) || AACExtLatinPhrase(s)) {
+        [out addObject:s];
+    }
+}
+
+// Dựng lại hằng số 64-bit từ chuỗi lệnh MOVZ/MOVK trong __text rồi ghép cặp thành Swift small string
+static void AACExtScanImmediates(const AACExtMH *mh, NSMutableSet *out) {
+    unsigned long sz = 0;
+    const uint32_t *code = (const uint32_t *)getsectiondata(mh, "__TEXT", "__text", &sz);
+    if (!code || sz < 16 || sz > 200u * 1024u * 1024u) return;
+    size_t n = sz / 4;
+    size_t cap = 4096, cnt = 0;
+    uint64_t *vals = (uint64_t *)malloc(cap * sizeof(uint64_t));
+    if (!vals) return;
+    uint64_t regs[32];
+    BOOL valid[32];
+    memset(regs, 0, sizeof regs);
+    memset(valid, 0, sizeof valid);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t x = code[i];
+        uint32_t op = x & 0xFF800000u;
+        unsigned rd = x & 31u;
+        unsigned hw = (x >> 21) & 3u;
+        uint64_t imm = (x >> 5) & 0xFFFFu;
+        BOOL rec = NO;
+        if (op == 0xD2800000u) {                       // MOVZ Xd
+            regs[rd] = imm << (16 * hw); valid[rd] = YES; rec = YES;
+        } else if (op == 0x52800000u && hw < 2) {      // MOVZ Wd
+            regs[rd] = imm << (16 * hw); valid[rd] = YES; rec = YES;
+        } else if (op == 0xF2800000u) {                // MOVK Xd
+            if (valid[rd]) { regs[rd] = (regs[rd] & ~(0xFFFFULL << (16 * hw))) | (imm << (16 * hw)); rec = YES; }
+        } else if (op == 0x72800000u && hw < 2) {      // MOVK Wd
+            if (valid[rd]) { regs[rd] = (regs[rd] & ~(0xFFFFULL << (16 * hw))) | (imm << (16 * hw)); regs[rd] &= 0xFFFFFFFFULL; rec = YES; }
+        }
+        if (!rec) continue;
+        if (cnt == cap) {
+            if (cap >= 3000000) break;
+            cap *= 2;
+            uint64_t *nv = (uint64_t *)realloc(vals, cap * sizeof(uint64_t));
+            if (!nv) break;
+            vals = nv;
+        }
+        vals[cnt++] = regs[rd];
+    }
+    for (size_t i = 0; i < cnt; i++) {
+        uint8_t hi = (uint8_t)(vals[i] >> 56) & 0xF0;
+        if ((hi != 0xA0 && hi != 0xE0) || ((vals[i] >> 56) & 0x0F) == 0) continue;
+        size_t from = i > 20 ? i - 20 : 0, to = MIN(cnt, i + 10);
+        for (size_t j = from; j < to; j++) {
+            if (j != i) AACExtDecodeSmall(vals[j], vals[i], out);
+        }
+    }
+    free(vals);
+}
+
+static void AACExtScanPairs(const void *base, unsigned long sz, NSMutableSet *out) {
+    if (!base || sz < 16 || sz > 128u * 1024u * 1024u) return;
+    const uint64_t *w = (const uint64_t *)base;
+    size_t n = sz / 8;
+    for (size_t i = 0; i + 1 < n; i++) {
+        uint8_t hi = (uint8_t)(w[i + 1] >> 56) & 0xF0;
+        if ((hi == 0xA0 || hi == 0xE0) && ((w[i + 1] >> 56) & 0x0F) != 0) AACExtDecodeSmall(w[i], w[i + 1], out);
+    }
+}
+
+static BOOL AACExtForeignCP(uint32_t c) {
+    if (c < 0x0370) return NO;
+    if (c <= 0x03FF) return NO;
+    if (c <= 0x052F) return YES;
+    if (c >= 0x0530 && c <= 0x139F) return YES;
+    if (c >= 0x1780 && c <= 0x18AF) return YES;
+    if (c >= 0x2E80 && c <= 0x2FDF) return YES;
+    if (c >= 0x3040 && c <= 0x31FF) return YES;
+    if (c >= 0x3400 && c <= 0x4DBF) return YES;
+    if (c >= 0x4E00 && c <= 0x9FFF) return YES;
+    if (c >= 0xAC00 && c <= 0xD7AF) return YES;
+    if (c >= 0xF900 && c <= 0xFAFF) return YES;
+    return NO;
+}
+
+// Chuỗi UTF-8 không kết thúc bằng NUL hoặc nằm trong vùng dữ liệu khác (__const, __data)
+static void AACExtScanRawUTF8(const void *base, unsigned long sz, NSMutableSet *out) {
+    if (!base || sz < 6 || sz > 128u * 1024u * 1024u) return;
+    const uint8_t *p = (const uint8_t *)base;
+    size_t n = sz, i = 0;
+    while (i < n) {
+        uint8_t b = p[i];
+        if (b < 0xD0 || b > 0xEF || (i > 0 && p[i - 1] >= 0x80 && p[i - 1] < 0xC0)) { i++; continue; }
+        size_t start = i, j = i;
+        NSUInteger foreign = 0;
+        while (j < n && j - start < 1800) {
+            uint8_t c = p[j];
+            if (c >= 0x20 && c < 0x7F) { j++; continue; }
+            if (c == '\n') { j++; continue; }
+            uint32_t cp = 0;
+            size_t l = 0;
+            if (c >= 0xC2 && c <= 0xDF && j + 1 < n && (p[j + 1] & 0xC0) == 0x80) { cp = ((c & 0x1Fu) << 6) | (p[j + 1] & 0x3Fu); l = 2; }
+            else if (c >= 0xE0 && c <= 0xEF && j + 2 < n && (p[j + 1] & 0xC0) == 0x80 && (p[j + 2] & 0xC0) == 0x80) {
+                cp = ((c & 0x0Fu) << 12) | ((p[j + 1] & 0x3Fu) << 6) | (p[j + 2] & 0x3Fu); l = 3;
+            }
+            if (!l) break;
+            if (AACExtForeignCP(cp)) foreign++;
+            else if (!((cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x2010 && cp <= 0x2027) || cp == 0x00B7)) break;
+            j += l;
+        }
+        if (foreign >= 2 && j > start && out.count < 14000) {
+            NSString *s = [[NSString alloc] initWithBytes:p + start length:j - start encoding:NSUTF8StringEncoding];
+            s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (s.length >= 2 && s.length <= 600) [out addObject:s];
+        }
+        i = j > start ? j : start + 1;
+    }
+}
+
+static void AACExtScanDeep(const AACExtMH *mh, NSMutableSet *out) {
+    unsigned long sz = 0;
+    static const char *segs[][2] = { {"__TEXT", "__const"}, {"__DATA_CONST", "__const"}, {"__DATA", "__const"}, {"__DATA", "__data"}, {"__TEXT", "__literal16"} };
+    for (int k = 0; k < 5; k++) {
+        sz = 0;
+        const void *d = getsectiondata(mh, segs[k][0], segs[k][1], &sz);
+        if (!d || !sz) continue;
+        AACExtScanPairs(d, sz, out);
+        if (k < 4) AACExtScanRawUTF8(d, sz, out);
+    }
+    AACExtScanImmediates(mh, out);
+}
+
 static void AACExtScanImage(const AACExtMH *mh, NSMutableSet *out) {
     unsigned long sz = 0;
     const char *cs = (const char *)getsectiondata(mh, "__TEXT", "__cstring", &sz);
@@ -914,6 +1071,7 @@ static void AACExtScanImage(const AACExtMH *mh, NSMutableSet *out) {
             i = j + 1;
         }
     }
+    AACExtScanDeep(mh, out);
 }
 
 // gọi khi đang giữ khoá. Quét lần lượt mọi dylib đã chọn (kể cả dylib nạp muộn).
@@ -1416,6 +1574,144 @@ static id new_ext_tsInitStr(id self, SEL _cmd, id a, id b) {
     return orig_ext_tsInitStr ? ((id (*)(id, SEL, id, id))orig_ext_tsInitStr)(self, _cmd, r, b) : self;
 }
 
+// ---------------------------------------------------------------- dịch sâu: tra bảng ngôn ngữ, CoreText, theo dõi nhập liệu
+
+static BOOL AACExtAddrSelected(const void *addr) {
+    NSSet *keys = gExtDylibKeys;
+    if (!keys.count || !addr) return NO;
+    Dl_info di;
+    memset(&di, 0, sizeof di);
+    if (!dladdr(addr, &di) || !di.dli_fname) return NO;
+    NSString *k = [NSString stringWithUTF8String:di.dli_fname].lastPathComponent.lowercaseString;
+    return k.length && [keys containsObject:k];
+}
+
+static BOOL AACExtAddrIsUIKitText(const void *addr) {
+    if (!addr) return YES;
+    Dl_info di;
+    memset(&di, 0, sizeof di);
+    if (!dladdr(addr, &di) || !di.dli_fname) return NO;
+    const char *f = di.dli_fname;
+    return strstr(f, "UIFoundation") || strstr(f, "UIKitCore") || strstr(f, "/CoreText") || strstr(f, "/CoreFoundation") || strstr(f, "/Foundation.framework");
+}
+
+static IMP orig_ext_bundleStr;
+static id new_ext_bundleStr(id self, SEL _cmd, id key, id val, id tbl) {
+    id r = orig_ext_bundleStr ? ((id (*)(id, SEL, id, id, id))orig_ext_bundleStr)(self, _cmd, key, val, tbl) : key;
+    if (!gExtOn || ![key isKindOfClass:NSString.class] || ![r isKindOfClass:NSString.class]) return r;
+    NSString *s = r;
+    if (!s.length || s.length > 600) return r;
+    @try {
+        NSString *t = nil;
+        if (AACExtNeeds(s)) t = AACExtTr(s);
+        if ((!t.length || [t isEqualToString:s]) && gExtDeep && gExtDylibKeys.count && [s isEqualToString:(NSString *)key] && AACExtHasForeign(s)) {
+            t = AACExtResolveForced(s);
+        }
+        if (t.length && ![t isEqualToString:s]) return t;
+    } @catch (__unused id x) {}
+    return r;
+}
+
+static IMP orig_ext_bundleAttr;
+static id new_ext_bundleAttr(id self, SEL _cmd, id key, id val, id tbl) {
+    id r = orig_ext_bundleAttr ? ((id (*)(id, SEL, id, id, id))orig_ext_bundleAttr)(self, _cmd, key, val, tbl) : nil;
+    if (!gExtOn || ![r isKindOfClass:NSAttributedString.class]) return r;
+    @try {
+        NSAttributedString *a = r;
+        NSString *s = a.string;
+        if (!s.length || s.length > 600 || [s containsString:@"\uFFFC"]) return r;
+        NSString *t = nil;
+        if (AACExtNeeds(s)) t = AACExtTr(s);
+        if ((!t.length || [t isEqualToString:s]) && gExtDeep && gExtDylibKeys.count && AACExtHasForeign(s)) t = AACExtResolveForced(s);
+        if (t.length && ![t isEqualToString:s]) {
+            return [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
+        }
+    } @catch (__unused id x) {}
+    return r;
+}
+
+// Theo dõi ô nhập liệu đang soạn: không động vào chữ người dùng đang gõ
+#define AAC_EXT_FR(NAME, SETSELF) \
+static IMP orig_ext_##NAME; \
+static BOOL new_ext_##NAME(id self, SEL _cmd) { \
+    BOOL r = orig_ext_##NAME ? ((BOOL (*)(id, SEL))orig_ext_##NAME)(self, _cmd) : NO; \
+    if (r) { SETSELF } \
+    return r; \
+}
+AAC_EXT_FR(tvBecome, gExtTypingView = self;)
+AAC_EXT_FR(tvResign, if (gExtTypingView == self) gExtTypingView = nil;)
+AAC_EXT_FR(tfBecome, gExtTypingView = self;)
+AAC_EXT_FR(tfResign, if (gExtTypingView == self) gExtTypingView = nil;)
+
+// CoreText: chữ SwiftUI / tự vẽ đi thẳng vào CoreText nên không qua UILabel.
+// Chỉ thay chuỗi khi người gọi KHÔNG phải UIKit/UIFoundation (TextKit cần độ dài chuỗi khớp với kho chữ).
+static CFAttributedStringRef AACExtCTArg(CFAttributedStringRef a, const void *ret) {
+    if (!gExtOn || !gExtDeep || !a || gExtTypingView || gExtEditDepth > 0) return a;
+    CFStringRef cs = CFAttributedStringGetString(a);
+    CFIndex n = cs ? CFStringGetLength(cs) : 0;
+    if (n <= 0 || n > 600) return a;
+    NSString *s = (__bridge NSString *)cs;
+    BOOL need = AACExtNeeds(s);
+    BOOL foreign = !need && gExtDylibKeys.count && AACExtHasForeign(s);
+    if (!need && !foreign) return a;
+    if ([s containsString:@"\uFFFC"]) return a;
+    NSString *t = need ? AACExtTr(s) : nil;
+    if ((!t.length || [t isEqualToString:s]) && gExtDylibKeys.count && (foreign || AACExtHasForeign(s) || AACExtLatinPhrase(s)) && AACExtAddrSelected(ret)) {
+        t = AACExtResolveForced(s);
+    }
+    if (!t.length || [t isEqualToString:s]) return a;
+    if (AACExtAddrIsUIKitText(ret)) return a;
+    NSAttributedString *src = (__bridge NSAttributedString *)a;
+    NSAttributedString *r = [[NSAttributedString alloc] initWithString:t attributes:[src attributesAtIndex:0 effectiveRange:NULL]];
+    return (CFAttributedStringRef)CFBridgingRetain(r);
+}
+
+static CTLineRef (*orig_ct_line)(CFAttributedStringRef);
+__attribute__((noinline)) static CTLineRef new_ct_line(CFAttributedStringRef a) {
+    CFAttributedStringRef r = AACExtCTArg(a, __builtin_return_address(0));
+    CTLineRef out = orig_ct_line(r);
+    if (r != a) CFRelease(r);
+    return out;
+}
+
+static CTTypesetterRef (*orig_ct_ts)(CFAttributedStringRef);
+__attribute__((noinline)) static CTTypesetterRef new_ct_ts(CFAttributedStringRef a) {
+    CFAttributedStringRef r = AACExtCTArg(a, __builtin_return_address(0));
+    CTTypesetterRef out = orig_ct_ts(r);
+    if (r != a) CFRelease(r);
+    return out;
+}
+
+static CTTypesetterRef (*orig_ct_tso)(CFAttributedStringRef, CFDictionaryRef);
+__attribute__((noinline)) static CTTypesetterRef new_ct_tso(CFAttributedStringRef a, CFDictionaryRef o) {
+    CFAttributedStringRef r = AACExtCTArg(a, __builtin_return_address(0));
+    CTTypesetterRef out = orig_ct_tso(r, o);
+    if (r != a) CFRelease(r);
+    return out;
+}
+
+static CTFramesetterRef (*orig_ct_fs)(CFAttributedStringRef);
+__attribute__((noinline)) static CTFramesetterRef new_ct_fs(CFAttributedStringRef a) {
+    CFAttributedStringRef r = AACExtCTArg(a, __builtin_return_address(0));
+    CTFramesetterRef out = orig_ct_fs(r);
+    if (r != a) CFRelease(r);
+    return out;
+}
+
+static void AACExtInstallCT(void) {
+    static BOOL done;
+    if (done) return;
+    done = YES;
+    void *f = dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString");
+    if (f) MSHookFunction(f, (void *)new_ct_line, (void **)&orig_ct_line);
+    f = dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString");
+    if (f) MSHookFunction(f, (void *)new_ct_ts, (void **)&orig_ct_ts);
+    f = dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedStringAndOptions");
+    if (f) MSHookFunction(f, (void *)new_ct_tso, (void **)&orig_ct_tso);
+    f = dlsym(RTLD_DEFAULT, "CTFramesetterCreateWithAttributedString");
+    if (f) MSHookFunction(f, (void *)new_ct_fs, (void **)&orig_ct_fs);
+}
+
 static void AACExtHookI(const char *cls, SEL s, IMP n, IMP *o) {
     Class c = objc_getClass(cls);
     if (!c || !class_getInstanceMethod(c, s)) return;
@@ -1485,6 +1781,13 @@ static void AACExtInstallHooks(void) {
     AACExtHookI("UIListContentView", @selector(setConfiguration:), (IMP)new_ext_lcvCfg, &orig_ext_lcvCfg);
     AACExtHookI("NSConcreteTextStorage", @selector(initWithAttributedString:), (IMP)new_ext_tsInitAttr, &orig_ext_tsInitAttr);
     AACExtHookI("NSConcreteTextStorage", @selector(initWithString:attributes:), (IMP)new_ext_tsInitStr, &orig_ext_tsInitStr);
+    AACExtHookI("NSBundle", @selector(localizedStringForKey:value:table:), (IMP)new_ext_bundleStr, &orig_ext_bundleStr);
+    AACExtHookI("NSBundle", @selector(localizedAttributedStringForKey:value:table:), (IMP)new_ext_bundleAttr, &orig_ext_bundleAttr);
+    AACExtHookI("UITextView", @selector(becomeFirstResponder), (IMP)new_ext_tvBecome, &orig_ext_tvBecome);
+    AACExtHookI("UITextView", @selector(resignFirstResponder), (IMP)new_ext_tvResign, &orig_ext_tvResign);
+    AACExtHookI("UITextField", @selector(becomeFirstResponder), (IMP)new_ext_tfBecome, &orig_ext_tfBecome);
+    AACExtHookI("UITextField", @selector(resignFirstResponder), (IMP)new_ext_tfResign, &orig_ext_tfResign);
+    if (gExtDeep) AACExtInstallCT();
 }
 
 // ---------------------------------------------------------------- làm mới giao diện
@@ -1628,6 +1931,13 @@ static void AACExtReload(void) {
         [gExtMiss removeAllObjects];
         AACExtRebuildSub();
     }
+}
+
+static void AACExtSetDeep(BOOL on) {
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:kExtDeepKey];
+    gExtDeep = on;
+    if (on && gExtOn) AACExtInstallCT();
+    if (gExtOn) AACExtScheduleRefresh();
 }
 
 static void AACExtSetEnabled(BOOL on) {
@@ -1864,6 +2174,7 @@ static void AACExtInit(void) {
     gExtDylibs = uniq.count ? [uniq copy] : nil;
     gExtDylibKeys = uniq.count ? [keySet copy] : nil;
     AACExtRebuildSub();
+    gExtDeep = [d objectForKey:kExtDeepKey] ? [d boolForKey:kExtDeepKey] : YES;
     gExtOn = [d boolForKey:kExtOnKey];
     if (gExtOn) AACExtInstallHooks();
 }
@@ -3756,7 +4067,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 6; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 5) return 6;
+    if (s == 5) return 7;
     if (s == 1) return 7;
     if (s == 2) return 4;
     if (s == 4) return 1;
@@ -4027,14 +4338,22 @@ static BOOL HostDeclaresAudioRaw(void) {
         c.detailTextLabel.text = gExtDylibs.count ? [gExtDylibs componentsJoinedByString:@", "] : AACL(@"Tất cả chữ ngoại ngữ");
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (row == 2) {
+        c.textLabel.text = AACL(@"Dịch sâu (SwiftUI, CoreText, chuỗi Swift ngắn)");
+        c.detailTextLabel.text = AACL(@"Quét cả chuỗi Swift nhỏ trong mã máy, dịch chữ SwiftUI và chuỗi tra bảng ngôn ngữ. Tắt nếu ứng dụng hiển thị lỗi.");
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *dsw = [UISwitch new];
+        dsw.on = [d objectForKey:kExtDeepKey] ? [d boolForKey:kExtDeepKey] : YES;
+        [dsw addTarget:self action:@selector(extDeepChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = dsw;
+    } else if (row == 3) {
         c.textLabel.text = AACL(@"Dịch trước toàn bộ chuỗi");
         c.textLabel.textColor = self.view.tintColor;
         c.detailTextLabel.text = AACExtStatus();
-    } else if (row == 3) {
+    } else if (row == 4) {
         c.textLabel.text = AACL(@"Nhập bản dịch (.json / .strings)…");
         c.textLabel.textColor = self.view.tintColor;
         c.detailTextLabel.text = AACL(@"Dùng bản dịch của bạn thay cho Google Translate");
-    } else if (row == 4) {
+    } else if (row == 5) {
         c.textLabel.text = AACL(@"Xuất file dịch");
         c.textLabel.textColor = self.view.tintColor;
         c.detailTextLabel.text = AACL(@"Lưu bản dịch thành tệp .strings hoặc .json để chia sẻ hoặc nhập lại");
@@ -4048,7 +4367,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (void)extSelectRow:(NSInteger)row {
     if (row == 1) {
         [self.navigationController pushViewController:[AACExtPickVC new] animated:YES];
-    } else if (row == 2) {
+    } else if (row == 3) {
         NSUInteger n = AACExtPretranslate();
         NSString *msg;
         if (!gExtDylibs.count) msg = AACL(@"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn các dylib để dịch trước.");
@@ -4057,11 +4376,11 @@ static BOOL HostDeclaresAudioRaw(void) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Dịch trước toàn bộ chuỗi") message:msg preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
-    } else if (row == 3) {
-        [self pickDict];
     } else if (row == 4) {
-        [self exportTranslations];
+        [self pickDict];
     } else if (row == 5) {
+        [self exportTranslations];
+    } else if (row == 6) {
         [self confirmExtClear];
     }
 }
@@ -4113,6 +4432,10 @@ static BOOL HostDeclaresAudioRaw(void) {
         pp.permittedArrowDirections = 0;
     }
     [self presentViewController:av animated:YES completion:nil];
+}
+
+- (void)extDeepChanged:(UISwitch *)sw {
+    AACExtSetDeep(sw.isOn);
 }
 
 - (void)extOnChanged:(UISwitch *)sw {
