@@ -800,8 +800,72 @@ static BOOL AACExtNeeds(NSString *s) {
     }
 }
 
+// Làm sạch bản dịch: giải mã thực thể HTML (&#39; &quot; …), bỏ ký tự vô hình / khoảng trắng lạ,
+// rồi đưa về dạng dựng sẵn (NFC) để mọi dấu tiếng Việt luôn hiển thị đúng, không bị rơi hoặc nhân đôi chữ.
+static NSString *AACExtClean(NSString *t) {
+    if (![t isKindOfClass:NSString.class] || !t.length || t.length > 3000) return t;
+    NSString *r = t;
+    if ([r rangeOfString:@"&"].location != NSNotFound) {
+        NSMutableString *m = [r mutableCopy];
+        NSArray<NSString *> *pairs = @[ @"&#39;", @"'", @"&#x27;", @"'", @"&apos;", @"'", @"&quot;", @"\"", @"&#34;", @"\"",
+                                        @"&lt;", @"<", @"&gt;", @">", @"&nbsp;", @" ", @"&amp;", @"&" ];
+        for (NSUInteger i = 0; i + 1 < pairs.count; i += 2) {
+            [m replaceOccurrencesOfString:pairs[i] withString:pairs[i + 1] options:0 range:NSMakeRange(0, m.length)];
+        }
+        r = m;
+    }
+    NSUInteger n = r.length;
+    BOOL dirty = NO;
+    for (NSUInteger i = 0; i < n; i++) {
+        unichar c = [r characterAtIndex:i];
+        if (c == 0x00AD || c == 0x00A0 || c == 0x202F || (c >= 0x200B && c <= 0x200F) || c == 0x2060 || c == 0xFEFF) { dirty = YES; break; }
+    }
+    if (dirty) {
+        NSMutableString *m = [NSMutableString stringWithCapacity:n];
+        for (NSUInteger i = 0; i < n; i++) {
+            unichar c = [r characterAtIndex:i];
+            if (c == 0x00A0 || c == 0x202F) { [m appendString:@" "]; continue; }
+            if (c == 0x00AD || (c >= 0x200B && c <= 0x200F) || c == 0x2060 || c == 0xFEFF) continue;
+            [m appendString:[NSString stringWithCharacters:&c length:1]];
+        }
+        r = m;
+    }
+    NSString *nfc = [r precomposedStringWithCanonicalMapping];
+    return nfc.length ? nfc : r;
+}
+
+// Chữ liền kề có cần chèn khoảng trắng khi ghép cụm đã dịch vào giữa câu không (không áp dụng cho khoảng trắng / dấu câu)
+static BOOL AACExtGlueNeeded(unichar c) {
+    static NSCharacterSet *skip;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *m = [[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy];
+        [m formUnionWithCharacterSet:NSCharacterSet.punctuationCharacterSet];
+        [m formUnionWithCharacterSet:NSCharacterSet.symbolCharacterSet];
+        skip = [m copy];
+    });
+    return ![skip characterIsMember:c];
+}
+
+// Cụm đã dịch nằm giữa câu thì chữ đầu viết thường (giữ nguyên từ viết tắt / tên riêng như URL, Wi-Fi)
+static NSString *AACExtMidCase(NSString *p) {
+    if (p.length < 2) return p;
+    NSCharacterSet *up = NSCharacterSet.uppercaseLetterCharacterSet;
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    if (![up characterIsMember:[p characterAtIndex:0]]) return p;
+    for (NSUInteger j = 1; j < p.length; j++) {
+        unichar d = [p characterAtIndex:j];
+        if ([ws characterIsMember:d]) break;
+        if ([up characterIsMember:d]) return p;
+    }
+    NSString *lo = [[p substringToIndex:1] lowercaseString];
+    if (lo.length != 1) return p;
+    return [lo stringByAppendingString:[p substringFromIndex:1]];
+}
+
 // Viết hoa chữ cái đầu mỗi câu của bản dịch tiếng Việt.
 static NSString *AACExtCap(NSString *t) {
+    t = AACExtClean(t);
     NSUInteger n = t.length;
     if (!n || n > 1500) return t;
     NSCharacterSet *lower = NSCharacterSet.lowercaseLetterCharacterSet;
@@ -1100,7 +1164,8 @@ static void AACExtFlush(void) {
             for (NSString *s in chunk) {
                 [gExtQueued removeObject:s];
                 NSString *t = table[s];
-                if ([t isKindOfClass:NSString.class] && t.length) {
+                if ([t isKindOfClass:NSString.class] && t.length) t = AACExtClean(t);
+                if ([t isKindOfClass:NSString.class] && t.length && !([t isEqualToString:s] && AACExtHasForeign(s))) {
                     gExtCache[s] = t;
                     any = YES;
                 } else {
@@ -1176,7 +1241,7 @@ static NSUInteger AACExtPatchSection(const AACExtMH *mh, const char *seg, BOOL l
         AACCFStr *e = (AACCFStr *)base + i;
         if (!(e->flags & 0x10) || !e->data) continue;     // chỉ chuỗi UTF-16
         int64_t len = e->len;
-        if (len < 1 || len > 600) continue;
+        if (len < 5 || len > 600) continue;   // cụm ngắn (từ ghép vào câu) để nguyên, chỉ dịch qua hook theo cả câu
         if (lazy) {   // chế độ “tất cả”: lọc nhanh bằng C trước khi tạo NSString
             const unichar *cp = (const unichar *)e->data;
             BOOL f = NO;
@@ -1328,18 +1393,44 @@ static NSString *AACExtApplyFmt(NSDictionary *f, NSString *d) {
 }
 
 // gọi khi đang giữ khoá
+// Thay từng cụm ngoại ngữ đã biết bằng bản dịch. Cụm được ghép vào câu có khoảng trắng đúng chỗ,
+// chữ đầu in thường nếu nằm giữa câu; chữ đầu câu viết hoa ở bước cuối.
 static NSString *AACExtSubst(NSString *d) {
     NSMutableString *r = nil;
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     for (NSString *k in gExtSub) {
         NSString *cur = r ?: d;
         if ([cur rangeOfString:k].location == NSNotFound) continue;
         NSString *t = gExtUser[k] ?: gExtCache[k];
         if (!t.length) { AACExtEnqueue(k); continue; }
-        t = AACExtCap(t);
+        t = AACExtClean(t);
+        if (!t.length) continue;
         if (!r) r = [d mutableCopy];
-        [r replaceOccurrencesOfString:k withString:t options:0 range:NSMakeRange(0, r.length)];
+        NSUInteger from = 0;
+        while (from < r.length) {
+            NSRange f = [r rangeOfString:k options:0 range:NSMakeRange(from, r.length - from)];
+            if (f.location == NSNotFound) break;
+            NSString *ins = t;
+            if (f.location > 0) {
+                BOOL glueL = AACExtGlueNeeded([r characterAtIndex:f.location - 1]);
+                NSUInteger q = f.location;
+                while (q > 0 && [ws characterIsMember:[r characterAtIndex:q - 1]]) q--;
+                if (q > 0) {
+                    unichar pc = [r characterAtIndex:q - 1];
+                    BOOL stop = (pc == '.' || pc == '!' || pc == '?' || pc == ':' || pc == 0x2026 ||
+                                 pc == 0x3002 || pc == 0xFF01 || pc == 0xFF1F || pc == 0xFF1A);
+                    if (!stop) ins = AACExtMidCase(ins);
+                }
+                if (glueL) ins = [@" " stringByAppendingString:ins];
+            }
+            NSUInteger endLoc = NSMaxRange(f);
+            if (endLoc < r.length && AACExtGlueNeeded([r characterAtIndex:endLoc])) ins = [ins stringByAppendingString:@" "];
+            [r replaceCharactersInRange:f withString:ins];
+            from = f.location + ins.length;
+        }
     }
-    return r ? [r copy] : nil;
+    if (!r) return nil;
+    return AACExtCap([r copy]);
 }
 
 static NSString *AACExtResolve(NSString *s) {
@@ -1368,7 +1459,12 @@ static NSString *AACExtResolve(NSString *s) {
             if (t.length) return AACExtCap(t);
             AACExtEnqueue(s);
         }
-        if (!r) r = AACExtSubst(s);
+        if (!r) {
+            r = AACExtSubst(s);
+        } else if (AACExtHasForeign(r)) {
+            NSString *r2 = AACExtSubst(r);
+            if (r2.length) r = r2;
+        }
         if (r) {
             if (gExtMemo.count > 3000) [gExtMemo removeAllObjects];
             gExtMemo[s] = r;
@@ -1554,8 +1650,12 @@ static void AACExtFixLabel(UILabel *lb) {
         if (![s isKindOfClass:NSString.class] || !s.length || s.length > 600) return;
         NSString *t = nil;
         if (AACExtNeeds(s)) t = AACExtTr(s);
-        if ((!t.length || [t isEqualToString:s]) && gExtDylibKeys.count) {
-            if ((AACExtHasForeign(s) || AACExtLatinPhrase(s)) && AACExtViewOwnedBySelected(lb)) t = AACExtResolveForced(s);
+        if ((!t.length || [t isEqualToString:s] || AACExtHasForeign(t)) && gExtDylibKeys.count) {
+            if ((AACExtHasForeign(s) || AACExtLatinPhrase(s)) && AACExtViewOwnedBySelected(lb)) {
+                NSString *f = AACExtResolveForced(s);
+                if (f.length) t = f;
+                else if (t.length && AACExtHasForeign(t)) t = nil;
+            }
         }
         if (!t.length || [t isEqualToString:s]) return;
         NSAttributedString *a = lb.attributedText;
@@ -1685,7 +1785,32 @@ static id AACExtForcedConfig(id cfg) {
 // (nơi gọi thuộc dylib đó, hoặc view/controller thuộc giao diện của dylib đó).
 static id AACExtArgX(id a, id owner, const void *ra) {
     id r = AACExtArg(a);
-    if (r != a || !gExtOn || !a || !gExtDylibKeys.count) return r;
+    if (!gExtOn || !a || !gExtDylibKeys.count) return r;
+    if (r != a) {
+        // Mới thay được một phần (còn sót chữ ngoại ngữ): với chữ của dylib đã chọn thì dịch trọn câu,
+        // chưa có bản dịch thì giữ nguyên câu gốc, không hiện câu nửa Trung nửa Việt.
+        @try {
+            if ([a isKindOfClass:NSString.class] && [r isKindOfClass:NSString.class]) {
+                NSString *s0 = (NSString *)a;
+                if (s0.length && s0.length <= 600 && AACExtHasForeign((NSString *)r) && AACExtOrigin(owner, ra)) {
+                    NSString *t0 = AACExtResolveForced(s0);
+                    if (t0.length) return t0;
+                    AACExtPendAdd(owner);
+                    return a;
+                }
+            } else if ([a isKindOfClass:NSAttributedString.class] && [r isKindOfClass:NSAttributedString.class]) {
+                NSAttributedString *at0 = (NSAttributedString *)a;
+                if (at0.length && at0.length <= 600 && ![at0.string containsString:@"\uFFFC"] &&
+                    AACExtHasForeign(((NSAttributedString *)r).string) && AACExtOrigin(owner, ra)) {
+                    NSAttributedString *n0 = AACExtForcedAttr(at0);
+                    if (n0 != at0) return n0;
+                    AACExtPendAdd(owner);
+                    return a;
+                }
+            }
+        } @catch (__unused id x) {}
+        return r;
+    }
     @try {
         if ([a isKindOfClass:NSString.class]) {
             NSString *s = (NSString *)a;
