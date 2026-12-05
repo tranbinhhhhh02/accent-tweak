@@ -1241,7 +1241,7 @@ static NSUInteger AACExtPatchSection(const AACExtMH *mh, const char *seg, BOOL l
         AACCFStr *e = (AACCFStr *)base + i;
         if (!(e->flags & 0x10) || !e->data) continue;     // chỉ chuỗi UTF-16
         int64_t len = e->len;
-        if (len < 5 || len > 600) continue;   // cụm ngắn (từ ghép vào câu) để nguyên, chỉ dịch qua hook theo cả câu
+        if (len < (lazy ? 1 : 5) || len > 600) continue;   // dylib riêng: cụm ngắn để nguyên (dịch qua hook theo cả câu); chế độ “Tất cả”: vá mọi chuỗi
         if (lazy) {   // chế độ “tất cả”: lọc nhanh bằng C trước khi tạo NSString
             const unichar *cp = (const unichar *)e->data;
             BOOL f = NO;
@@ -1980,6 +1980,61 @@ static id new_ext_tsInitStr(id self, SEL _cmd, id a, id b) {
     return orig_ext_tsInitStr ? ((id (*)(id, SEL, id, id))orig_ext_tsInitStr)(self, _cmd, r, b) : self;
 }
 
+// ---------------------------------------------------------------- chế độ “Tất cả chữ ngoại ngữ”: chữ tự vẽ
+// Nhãn tự vẽ bằng drawInRect / drawAtPoint (không đi qua UILabel) cũng được dịch, và đo kích thước theo chữ đã dịch
+// để không bị cắt chữ. Chỉ chạy khi không chọn dylib riêng nào.
+
+static inline BOOL AACExtAllMode(void) { return gExtOn && gExtDylibKeys.count == 0; }
+
+static inline NSString *AACExtDrawStr(id self) {
+    if (!AACExtAllMode() || ![self isKindOfClass:NSString.class]) return self;
+    NSString *r = AACExtTr((NSString *)self);
+    return r.length ? r : self;
+}
+
+static inline NSAttributedString *AACExtDrawAttr(id self) {
+    if (!AACExtAllMode() || ![self isKindOfClass:NSAttributedString.class]) return self;
+    NSAttributedString *a = (NSAttributedString *)self;
+    if (!a.length || a.length > 600) return a;
+    NSAttributedString *r = AACExtTrAttr(a);
+    return r ?: a;
+}
+
+static IMP orig_ext_nsDrawPt, orig_ext_nsDrawRect, orig_ext_nsDrawOpt, orig_ext_nsSize, orig_ext_nsBound;
+static IMP orig_ext_asDrawPt, orig_ext_asDrawRect, orig_ext_asDrawOpt, orig_ext_asSize, orig_ext_asBound;
+
+static void new_ext_nsDrawPt(id self, SEL _cmd, CGPoint p, id attrs) {
+    if (orig_ext_nsDrawPt) ((void (*)(id, SEL, CGPoint, id))orig_ext_nsDrawPt)(AACExtDrawStr(self), _cmd, p, attrs);
+}
+static void new_ext_nsDrawRect(id self, SEL _cmd, CGRect rc, id attrs) {
+    if (orig_ext_nsDrawRect) ((void (*)(id, SEL, CGRect, id))orig_ext_nsDrawRect)(AACExtDrawStr(self), _cmd, rc, attrs);
+}
+static void new_ext_nsDrawOpt(id self, SEL _cmd, CGRect rc, NSInteger opt, id attrs, id ctx) {
+    if (orig_ext_nsDrawOpt) ((void (*)(id, SEL, CGRect, NSInteger, id, id))orig_ext_nsDrawOpt)(AACExtDrawStr(self), _cmd, rc, opt, attrs, ctx);
+}
+static CGSize new_ext_nsSize(id self, SEL _cmd, id attrs) {
+    return orig_ext_nsSize ? ((CGSize (*)(id, SEL, id))orig_ext_nsSize)(AACExtDrawStr(self), _cmd, attrs) : CGSizeZero;
+}
+static CGRect new_ext_nsBound(id self, SEL _cmd, CGSize sz, NSInteger opt, id attrs, id ctx) {
+    return orig_ext_nsBound ? ((CGRect (*)(id, SEL, CGSize, NSInteger, id, id))orig_ext_nsBound)(AACExtDrawStr(self), _cmd, sz, opt, attrs, ctx) : CGRectZero;
+}
+
+static void new_ext_asDrawPt(id self, SEL _cmd, CGPoint p) {
+    if (orig_ext_asDrawPt) ((void (*)(id, SEL, CGPoint))orig_ext_asDrawPt)(AACExtDrawAttr(self), _cmd, p);
+}
+static void new_ext_asDrawRect(id self, SEL _cmd, CGRect rc) {
+    if (orig_ext_asDrawRect) ((void (*)(id, SEL, CGRect))orig_ext_asDrawRect)(AACExtDrawAttr(self), _cmd, rc);
+}
+static void new_ext_asDrawOpt(id self, SEL _cmd, CGRect rc, NSInteger opt, id ctx) {
+    if (orig_ext_asDrawOpt) ((void (*)(id, SEL, CGRect, NSInteger, id))orig_ext_asDrawOpt)(AACExtDrawAttr(self), _cmd, rc, opt, ctx);
+}
+static CGSize new_ext_asSize(id self, SEL _cmd) {
+    return orig_ext_asSize ? ((CGSize (*)(id, SEL))orig_ext_asSize)(AACExtDrawAttr(self), _cmd) : CGSizeZero;
+}
+static CGRect new_ext_asBound(id self, SEL _cmd, CGSize sz, NSInteger opt, id ctx) {
+    return orig_ext_asBound ? ((CGRect (*)(id, SEL, CGSize, NSInteger, id))orig_ext_asBound)(AACExtDrawAttr(self), _cmd, sz, opt, ctx) : CGRectZero;
+}
+
 static void AACExtHookI(const char *cls, SEL s, IMP n, IMP *o) {
     Class c = objc_getClass(cls);
     if (!c || !class_getInstanceMethod(c, s)) return;
@@ -2051,6 +2106,16 @@ static void AACExtInstallHooks(void) {
     AACExtHookI("UIListContentView", @selector(setConfiguration:), (IMP)new_ext_lcvCfg, &orig_ext_lcvCfg);
     AACExtHookI("NSConcreteTextStorage", @selector(initWithAttributedString:), (IMP)new_ext_tsInitAttr, &orig_ext_tsInitAttr);
     AACExtHookI("NSConcreteTextStorage", @selector(initWithString:attributes:), (IMP)new_ext_tsInitStr, &orig_ext_tsInitStr);
+    AACExtHookI("NSString", @selector(drawAtPoint:withAttributes:), (IMP)new_ext_nsDrawPt, &orig_ext_nsDrawPt);
+    AACExtHookI("NSString", @selector(drawInRect:withAttributes:), (IMP)new_ext_nsDrawRect, &orig_ext_nsDrawRect);
+    AACExtHookI("NSString", @selector(drawWithRect:options:attributes:context:), (IMP)new_ext_nsDrawOpt, &orig_ext_nsDrawOpt);
+    AACExtHookI("NSString", @selector(sizeWithAttributes:), (IMP)new_ext_nsSize, &orig_ext_nsSize);
+    AACExtHookI("NSString", @selector(boundingRectWithSize:options:attributes:context:), (IMP)new_ext_nsBound, &orig_ext_nsBound);
+    AACExtHookI("NSAttributedString", @selector(drawAtPoint:), (IMP)new_ext_asDrawPt, &orig_ext_asDrawPt);
+    AACExtHookI("NSAttributedString", @selector(drawInRect:), (IMP)new_ext_asDrawRect, &orig_ext_asDrawRect);
+    AACExtHookI("NSAttributedString", @selector(drawWithRect:options:context:), (IMP)new_ext_asDrawOpt, &orig_ext_asDrawOpt);
+    AACExtHookI("NSAttributedString", @selector(size), (IMP)new_ext_asSize, &orig_ext_asSize);
+    AACExtHookI("NSAttributedString", @selector(boundingRectWithSize:options:context:), (IMP)new_ext_asBound, &orig_ext_asBound);
     AACExtInstallDeepHooks();
 }
 
