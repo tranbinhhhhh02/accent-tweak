@@ -374,8 +374,8 @@ static NSDictionary *AACLangEnglish(void) {
         @"Không xuất được": @"Export failed",
         @"Không thể ghi tệp dịch.": @"The translation file could not be written.",
         @"Công cụ dịch": @"Translation engine",
-        @"Yandex không dịch được chuỗi nào thì tự dùng Google Translate. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.": @"Strings Yandex cannot translate fall back to Google Translate. Saved translations are kept; clear the translation memory to translate again with the new engine.",
-        @"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate hoặc Yandex rồi lưu trên thiết bị. Yandex không dịch được thì tự dùng Google. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được. Một số màn hình cần mở lại để áp dụng.": @"Foreign text from other dylibs is language-detected and translated to Vietnamese (sentences start with a capital letter) with Google Translate or Yandex, then stored on the device. If Yandex fails, Google is used. Latin-script text (English, French…) is only translated when a specific dylib is chosen. String constants of the selected dylib are replaced directly with the translation; choosing “All foreign text” applies this to the app too. Turning it off needs an app restart. Text drawn as images or by SwiftUI/Metal cannot be translated. Some screens need reopening to apply.",
+        @"Yandex hoặc Bing không dịch được chuỗi nào thì tự dùng Google Translate; Google lỗi thì tự dùng Bing. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.": @"Strings Yandex or Bing cannot translate fall back to Google Translate; if Google fails, Bing is used. Saved translations are kept; clear the translation memory to translate again with the new engine.",
+        @"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate, Yandex hoặc Bing rồi lưu trên thiết bị. Công cụ đã chọn không dịch được thì tự dùng công cụ khác. Chữ được thay ngay trên màn hình khi bản dịch về, không cần thoát ra vào lại; chuỗi của dylib đã chọn được tự dịch trước ở nền. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được.": @"Foreign text from other dylibs is language-detected and translated to Vietnamese (sentences start with a capital letter) with Google Translate, Yandex or Bing, then stored on the device. If the chosen engine fails, another one is used. Text is replaced on screen as soon as the translation arrives, without leaving and reopening; strings of the selected dylibs are pre-translated in the background. Latin-script text (English, French…) is only translated when a specific dylib is chosen. String constants of the selected dylib are replaced directly with the translation; choosing “All foreign text” applies this to the app too. Turning it off needs an app restart. Text drawn as images or by SwiftUI/Metal cannot be translated.",
         };
     });
     return t;
@@ -638,7 +638,7 @@ typedef struct mach_header AACExtMH;
 #endif
 
 static BOOL gExtOn;
-static NSInteger gExtEngine;                 // 0 = Google Translate, 1 = Yandex Translate
+static NSInteger gExtEngine;                 // 0 = Google Translate, 1 = Yandex Translate, 2 = Bing (Microsoft) Translator
 static BOOL gExtPatchSrc;                    // vá thẳng chuỗi hằng CFString (đi cùng công tắc “Dịch dylib ngoài”)
 static BOOL gExtPatchTrail;
 static NSMutableSet<NSNumber *> *gExtPatched;
@@ -656,7 +656,13 @@ static NSMutableSet *gExtMiss;
 static NSMutableArray<NSString *> *gExtQueue;
 static NSMutableSet *gExtQueued;
 static NSMutableDictionary *gExtFailed;
-static BOOL gExtBusy, gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked;
+static BOOL gExtFlushPending, gExtRefreshPending, gExtSavePending, gExtHooked;
+static int gExtInFlight;                     // số yêu cầu dịch đang chạy song song
+#define AAC_EXT_MAX_INFLIGHT 2
+static NSMutableDictionary *gExtRetry;       // số lần thử lại khi lỗi mạng
+static BOOL gExtAutoPending;
+static BOOL gExtRefreshTrail;
+static CFAbsoluteTime gExtRefreshLast;
 static uint32_t gExtScanCount;
 static NSMapTable *gExtClsMemo;
 static __thread int gExtEditDepth;
@@ -786,6 +792,7 @@ static BOOL AACExtLatinPhrase(NSString *s) {
 static volatile BOOL gExtLatinOn;
 
 static void AACExtEnsureScan(void);
+static void AACExtAutoSoon(void);
 
 // Chuỗi này có cần dịch không (chữ ngoại ngữ, hoặc chữ Latin của dylib đã chọn / bản dịch nhập tay)
 static BOOL AACExtNeeds(NSString *s) {
@@ -1052,17 +1059,44 @@ static void AACExtEnsureScan(void) {
     AACExtRebuildSub();
     [gExtMemo removeAllObjects];
     [gExtMiss removeAllObjects];
+    AACExtAutoSoon();
 }
 
 static void AACExtKick(void);
 static void AACExtPatchAll(void);
 
+// Chuỗi đang hiện trên màn hình: đưa lên đầu hàng đợi để dịch ngay (không phải chờ phần dịch trước ở nền).
 static void AACExtEnqueue(NSString *s) {
+    if (!s.length || s.length > 600) return;
+    @synchronized (AACExtLock()) {
+        if (gExtUser[s] || gExtCache[s]) return;
+        NSNumber *f = gExtFailed[s];
+        if (f && CFAbsoluteTimeGetCurrent() - f.doubleValue < 30) return;
+        if ([gExtQueued containsObject:s]) {
+            NSUInteger at = [gExtQueue indexOfObject:s];
+            if (at != NSNotFound && at > 0) {
+                [gExtQueue removeObjectAtIndex:at];
+                [gExtQueue insertObject:s atIndex:0];
+            }
+        } else {
+            if (gExtQueue.count >= 9000) {
+                [gExtQueued removeObject:gExtQueue.lastObject];
+                [gExtQueue removeLastObject];
+            }
+            [gExtQueued addObject:s];
+            [gExtQueue insertObject:s atIndex:0];
+        }
+    }
+    AACExtKick();
+}
+
+// Dịch trước ở nền: xếp cuối hàng đợi.
+static void AACExtEnqueueLow(NSString *s) {
     if (!s.length || s.length > 600) return;
     @synchronized (AACExtLock()) {
         if (gExtUser[s] || gExtCache[s] || [gExtQueued containsObject:s] || gExtQueue.count >= 9000) return;
         NSNumber *f = gExtFailed[s];
-        if (f && CFAbsoluteTimeGetCurrent() - f.doubleValue < 120) return;
+        if (f && CFAbsoluteTimeGetCurrent() - f.doubleValue < 30) return;
         [gExtQueued addObject:s];
         [gExtQueue addObject:s];
     }
@@ -1073,10 +1107,11 @@ static void AACExtFlush(void);
 
 static void AACExtKick(void) {
     @synchronized (AACExtLock()) {
-        if (gExtFlushPending || gExtBusy || !gExtQueue.count) return;
+        if (gExtFlushPending || gExtInFlight >= AAC_EXT_MAX_INFLIGHT || !gExtQueue.count) return;
         gExtFlushPending = YES;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACExtFlush(); });
+    // gom các chuỗi xuất hiện cùng lúc vào một yêu cầu, rồi gửi gần như ngay lập tức
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACExtFlush(); });
 }
 
 static void AACExtScheduleRefresh(void);
@@ -1140,11 +1175,144 @@ static void AACExtYandexRun(NSArray<NSString *> *chunk, void (^done)(NSDictionar
     }] resume];
 }
 
+// ---------------------------------------------------------------- Bing / Microsoft Translator (không cần khoá)
+// Lấy mã truy cập miễn phí của trình dịch Microsoft Edge (dùng chung máy dịch với Bing Translator),
+// mã có hạn khoảng 10 phút nên được lưu lại 8 phút rồi xin mã mới.
+static NSString *gExtBingTok;
+static CFAbsoluteTime gExtBingTokAt;
+
+static NSString *AACExtBingUA(void) {
+    return @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 EdgiOS/120.0.2210.150";
+}
+
+static void AACExtBingToken(BOOL force, void (^done)(NSString *tok)) {
+    NSString *cur = nil;
+    @synchronized (AACExtLock()) {
+        if (!force && gExtBingTok.length && CFAbsoluteTimeGetCurrent() - gExtBingTokAt < 480) cur = gExtBingTok;
+    }
+    if (cur) { done(cur); return; }
+    NSURL *url = [NSURL URLWithString:@"https://edge.microsoft.com/translate/auth"];
+    if (!url) { done(nil); return; }
+    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
+    rq.timeoutInterval = 15;
+    [rq setValue:AACExtBingUA() forHTTPHeaderField:@"User-Agent"];
+    [[NSURLSession.sharedSession dataTaskWithRequest:rq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger st = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        NSString *tok = nil;
+        if (!err && st == 200 && data.length && data.length < 8192) {
+            tok = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            tok = [tok stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (tok.length < 20 || [tok rangeOfString:@" "].location != NSNotFound || [tok hasPrefix:@"<"] || [tok hasPrefix:@"{"]) tok = nil;
+        }
+        if (tok) {
+            @synchronized (AACExtLock()) {
+                gExtBingTok = tok;
+                gExtBingTokAt = CFAbsoluteTimeGetCurrent();
+            }
+        }
+        done(tok);
+    }] resume];
+}
+
+static void AACExtBingRun(NSArray<NSString *> *chunk, BOOL retried, void (^done)(NSDictionary *table, NSString *err)) {
+    AACExtBingToken(retried, ^(NSString *tok) {
+        if (!tok.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"bing auth"); });
+            return;
+        }
+        NSMutableArray<NSArray<NSString *> *> *phs = [NSMutableArray array];
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSString *s in chunk) {
+            NSMutableArray<NSString *> *ph = [NSMutableArray array];
+            NSString *p = AACLangProtect(s, ph);
+            [phs addObject:ph];
+            [items addObject:@{ @"Text": p ?: @"" }];
+        }
+        NSData *body = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+        NSURL *url = [NSURL URLWithString:@"https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=vi"];
+        if (!body || !url) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"bad request"); });
+            return;
+        }
+        NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
+        rq.HTTPMethod = @"POST";
+        rq.timeoutInterval = 20;
+        [rq setValue:@"application/json; charset=UTF-8" forHTTPHeaderField:@"Content-Type"];
+        [rq setValue:[@"Bearer " stringByAppendingString:tok] forHTTPHeaderField:@"Authorization"];
+        [rq setValue:AACExtBingUA() forHTTPHeaderField:@"User-Agent"];
+        rq.HTTPBody = body;
+        [[NSURLSession.sharedSession dataTaskWithRequest:rq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSInteger st = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            if (!err && (st == 401 || st == 403) && !retried) {
+                AACExtBingRun(chunk, YES, done);   // mã hết hạn: xin mã mới rồi gửi lại một lần
+                return;
+            }
+            NSMutableDictionary *out = [NSMutableDictionary dictionary];
+            NSString *fail = nil;
+            id json = nil;
+            if (err) fail = err.localizedDescription;
+            else if (st != 200) fail = [NSString stringWithFormat:@"HTTP %ld", (long)st];
+            else json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            if (!fail && (![json isKindOfClass:NSArray.class] || [(NSArray *)json count] != chunk.count)) fail = @"bad response";
+            if (!fail) {
+                for (NSUInteger i = 0; i < chunk.count; i++) {
+                    id it = ((NSArray *)json)[i];
+                    if (![it isKindOfClass:NSDictionary.class]) continue;
+                    id trs = ((NSDictionary *)it)[@"translations"];
+                    if (![trs isKindOfClass:NSArray.class] || ![(NSArray *)trs count]) continue;
+                    id first = [(NSArray *)trs firstObject];
+                    if (![first isKindOfClass:NSDictionary.class]) continue;
+                    id txt = ((NSDictionary *)first)[@"text"];
+                    if (![txt isKindOfClass:NSString.class] || ![(NSString *)txt length]) continue;
+                    NSString *r = AACLangRestore(txt, phs[i]);
+                    if (r.length && AACLangPercentCount(r) == AACLangPercentCount(chunk[i])) out[chunk[i]] = r;
+                }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ done(fail ? nil : out, fail); });
+        }] resume];
+    });
+}
+
+// Gửi một nhóm chuỗi tới công cụ đã chọn. Chuỗi nào công cụ chính không dịch được thì tự dùng công cụ dự phòng
+// (Yandex / Bing → Google; Google → Bing), nên hầu như luôn có bản dịch ngay trong lần đầu.
+static void AACExtRunEngine(NSArray<NSString *> *chunk, void (^done)(NSDictionary *table, NSString *err)) {
+    NSURL *gurl = [NSURL URLWithString:@"https://translate.googleapis.com/translate_a/t?client=gtx&sl=auto&tl=vi"];
+    NSInteger engine = gExtEngine;
+    void (^fallback)(NSDictionary *, NSString *) = ^(NSDictionary *pt, NSString *perr) {
+        NSMutableArray<NSString *> *miss = [NSMutableArray array];
+        for (NSString *s in chunk) {
+            NSString *v = pt[s];
+            if (![v isKindOfClass:NSString.class] || !v.length) [miss addObject:s];
+        }
+        if (!miss.count) { done(pt, nil); return; }
+        NSMutableDictionary *merged = [NSMutableDictionary dictionaryWithDictionary:pt ?: @{}];
+        if (engine == 0) {
+            AACExtBingRun(miss, NO, ^(NSDictionary *bt, NSString *berr) {
+                if (bt.count) [merged addEntriesFromDictionary:bt];
+                done(merged.count ? merged : nil, merged.count ? nil : (perr ?: berr));
+            });
+        } else {
+            AACLangRun(@[miss], 0, gurl, merged, ^(NSDictionary *gt, NSString *gerr) {
+                NSDictionary *res = gt ?: merged;
+                done(res.count ? res : nil, res.count ? nil : (gerr ?: perr));
+            });
+        }
+    };
+    if (engine == 1) {
+        AACExtYandexRun(chunk, fallback);
+    } else if (engine == 2) {
+        AACExtBingRun(chunk, NO, fallback);
+    } else {
+        NSMutableDictionary *out = [NSMutableDictionary dictionary];
+        AACLangRun(@[chunk], 0, gurl, out, fallback);
+    }
+}
+
 static void AACExtFlush(void) {
     NSMutableArray<NSString *> *chunk = [NSMutableArray array];
     @synchronized (AACExtLock()) {
         gExtFlushPending = NO;
-        if (gExtBusy || !gExtQueue.count) return;
+        if (gExtInFlight >= AAC_EXT_MAX_INFLIGHT || !gExtQueue.count) return;
         NSUInteger bytes = 0;
         while (gExtQueue.count && chunk.count < 20) {
             NSString *s = gExtQueue.firstObject;
@@ -1154,25 +1322,33 @@ static void AACExtFlush(void) {
             bytes += b;
             [gExtQueue removeObjectAtIndex:0];
         }
-        gExtBusy = YES;
+        if (!chunk.count) return;
+        gExtInFlight++;
     }
-    NSURL *url = [NSURL URLWithString:@"https://translate.googleapis.com/translate_a/t?client=gtx&sl=auto&tl=vi"];
     void (^finish)(NSDictionary *, NSString *) = ^(NSDictionary *table, NSString *err) {
         BOOL any = NO;
+        NSMutableArray<NSString *> *retry = [NSMutableArray array];
         @synchronized (AACExtLock()) {
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (!gExtRetry) gExtRetry = [NSMutableDictionary dictionary];
             for (NSString *s in chunk) {
                 [gExtQueued removeObject:s];
                 NSString *t = table[s];
                 if ([t isKindOfClass:NSString.class] && t.length) t = AACExtClean(t);
                 if ([t isKindOfClass:NSString.class] && t.length && !([t isEqualToString:s] && AACExtHasForeign(s))) {
                     gExtCache[s] = t;
+                    [gExtRetry removeObjectForKey:s];
                     any = YES;
+                } else if (!table) {
+                    // lỗi mạng / máy chủ: tự thử lại sau ít giây thay vì bắt người dùng mở lại màn hình
+                    NSUInteger n = [gExtRetry[s] unsignedIntegerValue] + 1;
+                    if (n <= 3) { gExtRetry[s] = @(n); [retry addObject:s]; }
+                    else { [gExtRetry removeObjectForKey:s]; gExtFailed[s] = @(now); }
                 } else {
                     gExtFailed[s] = @(now);
                 }
             }
-            gExtBusy = NO;
+            if (gExtInFlight > 0) gExtInFlight--;
             if (any) {
                 [gExtMemo removeAllObjects];
                 [gExtMiss removeAllObjects];
@@ -1183,26 +1359,15 @@ static void AACExtFlush(void) {
             AACExtScheduleRefresh();
             AACExtPatchAll();
         }
+        if (retry.count) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                for (NSString *rs in retry) AACExtEnqueue(rs);
+            });
+        }
         AACExtKick();
     };
-    if (gExtEngine == 1) {
-        // Yandex trước; chuỗi nào Yandex không dịch được thì tự rơi về Google Translate
-        AACExtYandexRun(chunk, ^(NSDictionary *yt, NSString *yerr) {
-            NSMutableArray<NSString *> *miss = [NSMutableArray array];
-            for (NSString *s in chunk) {
-                NSString *v = yt[s];
-                if (![v isKindOfClass:NSString.class] || !v.length) [miss addObject:s];
-            }
-            if (!miss.count) { finish(yt, nil); return; }
-            NSMutableDictionary *merged = [NSMutableDictionary dictionaryWithDictionary:yt ?: @{}];
-            AACLangRun(@[miss], 0, url, merged, ^(NSDictionary *gt, NSString *gerr) {
-                finish(gt ?: merged, gerr);
-            });
-        });
-    } else {
-        NSMutableDictionary *out = [NSMutableDictionary dictionary];
-        AACLangRun(@[chunk], 0, url, out, finish);
-    }
+    AACExtRunEngine(chunk, finish);
+    AACExtKick();   // còn chuỗi trong hàng đợi thì gửi song song nhóm tiếp theo
 }
 
 // ---------------------------------------------------------------- vá chuỗi gốc của dylib (nguyên lý chính)
@@ -2158,9 +2323,39 @@ static void AACExtRefreshConfig(UIView *v) {
     } @catch (__unused id x) {}
 }
 
+// View tự vẽ chữ (drawRect:, Texture/AsyncDisplayKit) không thuộc UIKit: cần vẽ lại để chữ đã dịch hiện ngay.
+static BOOL AACExtDrawsSelf(UIView *v) {
+    static NSMapTable *memo;
+    static IMP base;
+    static dispatch_once_t t;
+    dispatch_once(&t, ^{
+        memo = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                     valueOptions:NSPointerFunctionsStrongMemory];
+        base = class_getMethodImplementation(UIView.class, @selector(drawRect:));
+    });
+    Class c = object_getClass(v);
+    if (!c) return NO;
+    NSNumber *m = [memo objectForKey:(id)c];
+    if (m) return m.boolValue;
+    BOOL r = NO;
+    const char *img = class_getImageName(c);
+    BOOL sys = img && (strncmp(img, "/System/", 8) == 0 || strncmp(img, "/usr/", 5) == 0);
+    if (!sys) {
+        IMP cur = class_getMethodImplementation(c, @selector(drawRect:));
+        if (cur && cur != base) r = YES;
+        if (!r) {
+            NSString *ln = NSStringFromClass(object_getClass(v.layer));
+            if ([ln containsString:@"ASDisplayLayer"] || [ln containsString:@"AsyncLayer"]) r = YES;
+        }
+    }
+    [memo setObject:@(r) forKey:(id)c];
+    return r;
+}
+
 static void AACExtRefreshView(UIView *v, int depth) {
     if (!v || depth > 60) return;
     AACExtRefreshConfig(v);
+    if (AACExtAllMode() && ![v isKindOfClass:UILabel.class] && AACExtDrawsSelf(v)) [v setNeedsDisplay];
     if ([v isKindOfClass:UILabel.class]) {
         AACExtFixLabel((UILabel *)v);
     } else if ([v isKindOfClass:UIButton.class]) {
@@ -2202,8 +2397,35 @@ static void AACExtRefreshView(UIView *v, int depth) {
     for (UIView *s in [v.subviews copy]) AACExtRefreshView(s, depth + 1);
 }
 
+static void AACExtForceView(UIView *v, int depth);
+static void AACExtForceTitles(UIViewController *vc);
+static BOOL gExtSweeping;
+
+// Hộp thoại đang mở: dịch lại nội dung và các nút ngay khi có bản dịch.
+static void AACExtRefreshAlert(UIAlertController *ac) {
+    @try {
+        NSString *m = ac.message;
+        if (m.length && AACExtNeeds(m)) ac.message = m;
+        for (UIAlertAction *a in [ac.actions copy]) {
+            NSString *at = a.title;
+            if (!at.length || !AACExtNeeds(at)) continue;
+            NSString *r = AACExtTr(at);
+            if (r.length && ![r isEqualToString:at]) [a setValue:r forKey:@"title"];
+        }
+    } @catch (__unused id x) {}
+}
+
 static void AACExtRefreshVC(UIViewController *vc, int depth) {
     if (!vc || depth > 20) return;
+    if ([vc isKindOfClass:UIAlertController.class]) AACExtRefreshAlert((UIAlertController *)vc);
+    if (gExtDylibKeys.count && !gExtSweeping && vc.isViewLoaded && AACExtClassSelected(object_getClass(vc))) {
+        gExtSweeping = YES;
+        @try {
+            AACExtForceTitles(vc);
+            AACExtForceView(vc.view, 0);
+        } @catch (__unused id x) {}
+        gExtSweeping = NO;
+    }
     NSString *t = vc.title;
     if (t.length && AACExtNeeds(t)) vc.title = t;
     UINavigationItem *ni = vc.navigationItem;
@@ -2300,7 +2522,6 @@ static void AACExtForceView(UIView *v, int depth) {
     for (UIView *s in [v.subviews copy]) AACExtForceView(s, depth + 1);
 }
 
-static BOOL gExtSweeping;
 static const void *kAACExtSweepKey = &kAACExtSweepKey;
 static const void *kAACExtTrailKey = &kAACExtTrailKey;
 
@@ -2430,14 +2651,31 @@ static void AACExtRefreshAll(void) {
     }
 }
 
+static void AACExtRefreshNow(void) {
+    gExtRefreshLast = CFAbsoluteTimeGetCurrent();
+    @try { AACExtRefreshAll(); } @catch (__unused id x) {}
+}
+
+// Làm mới ngay khi bản dịch về (không cần thoát ra vào lại), cộng một lần quét bù cho view dựng muộn.
 static void AACExtScheduleRefresh(void) {
     @synchronized (AACExtLock()) {
         if (gExtRefreshPending) return;
         gExtRefreshPending = YES;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @synchronized (AACExtLock()) { gExtRefreshPending = NO; }
-        @try { AACExtRefreshAll(); } @catch (__unused id x) {}
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CFAbsoluteTime wait = 0.1 - (CFAbsoluteTimeGetCurrent() - gExtRefreshLast);
+        if (wait < 0) wait = 0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @synchronized (AACExtLock()) { gExtRefreshPending = NO; }
+            AACExtRefreshNow();
+            if (!gExtRefreshTrail) {
+                gExtRefreshTrail = YES;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    gExtRefreshTrail = NO;
+                    AACExtRefreshNow();
+                });
+            }
+        });
     });
 }
 
@@ -2466,17 +2704,24 @@ static void AACExtSetEnabled(BOOL on) {
         AACExtReload();
         AACExtScheduleRefresh();
         AACExtPatchAllSoon();
+        AACExtAutoSoon();
     }
 }
 
 static NSString *AACExtEngineName(NSInteger e) {
-    return e == 1 ? @"Yandex Translate" : @"Google Translate";
+    if (e == 1) return @"Yandex Translate";
+    if (e == 2) return @"Bing Translator";
+    return @"Google Translate";
 }
 
 static void AACExtSetEngine(NSInteger e) {
-    gExtEngine = (e == 1) ? 1 : 0;
+    gExtEngine = (e >= 0 && e <= 2) ? e : 0;
     [NSUserDefaults.standardUserDefaults setInteger:gExtEngine forKey:kExtEngineKey];
-    @synchronized (AACExtLock()) { [gExtFailed removeAllObjects]; }
+    @synchronized (AACExtLock()) {
+        [gExtFailed removeAllObjects];
+        [gExtRetry removeAllObjects];
+    }
+    AACExtKick();
 }
 
 
@@ -2501,6 +2746,7 @@ static void AACExtSetDylibs(NSArray<NSString *> *names) {
     AACExtReload();
     if (gExtOn) AACExtScheduleRefresh();
     AACExtPatchAllSoon();
+    AACExtAutoSoon();
 }
 
 static BOOL AACExtIsSelected(NSString *name) {
@@ -2569,8 +2815,39 @@ static NSUInteger AACExtPretranslate(void) {
         [pre unionSet:gExtLearn ?: [NSSet set]];
         arr = pre.allObjects;
     }
-    for (NSString *s in arr) AACExtEnqueue(s);
+    for (NSString *s in arr) AACExtEnqueueLow(s);
     return arr.count;
+}
+
+// Tự dịch trước ở nền chuỗi chữ ngoại ngữ của dylib đã chọn (và chuỗi đã học) ngay khi dylib được nạp,
+// để lúc mở màn hình là đã có sẵn tiếng Việt.
+static void AACExtAutoPretranslate(void) {
+    if (!gExtOn) return;
+    NSMutableArray<NSString *> *arr = [NSMutableArray array];
+    @synchronized (AACExtLock()) {
+        if (!gExtDylibKeys.count) return;
+        AACExtEnsureScan();
+        for (NSString *s in gExtSet) {
+            if (gExtCache[s] || gExtUser[s] || !AACExtHasForeign(s)) continue;
+            [arr addObject:s];
+        }
+        for (NSString *s in gExtLearn) {
+            if (gExtCache[s] || gExtUser[s]) continue;
+            [arr addObject:s];
+        }
+    }
+    for (NSString *s in arr) AACExtEnqueueLow(s);
+}
+
+static void AACExtAutoSoon(void) {
+    @synchronized (AACExtLock()) {
+        if (gExtAutoPending) return;
+        gExtAutoPending = YES;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @synchronized (AACExtLock()) { gExtAutoPending = NO; }
+        @try { AACExtAutoPretranslate(); } @catch (__unused id x) {}
+    });
 }
 
 static NSUInteger AACExtImportFile(NSURL *u) {
@@ -2710,12 +2987,15 @@ static void AACExtInit(void) {
     AACExtRebuildSub();
     gExtOn = [d boolForKey:kExtOnKey];
     if (gExtOn) AACExtInstallHooks();
-    gExtEngine = [d integerForKey:kExtEngineKey] == 1 ? 1 : 0;
+    NSInteger eg = [d integerForKey:kExtEngineKey];
+    gExtEngine = (eg >= 0 && eg <= 2) ? eg : 0;
+    gExtRetry = [NSMutableDictionary dictionary];
     gExtPatchSrc = gExtOn;
     gExtPatched = [NSMutableSet set];
     static dispatch_once_t patchOnce;
     dispatch_once(&patchOnce, ^{ _dyld_register_func_for_add_image(AACExtImageAdded); });
     AACExtPatchAllSoon();
+    if (gExtOn) AACExtAutoSoon();
 }
 
 static UIColor *ColorFromHex(NSString *s) {
@@ -4615,7 +4895,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { if (s == 5) return AACL(@"Dịch dylib ngoài"); return s == 4 ? nil : (s == 3 ? AACL(@"Phông chữ") : (s == 2 ? AACL(@"Hành vi") : (s == 1 ? AACL(@"Bàn phím") : AACL(@"Màu nhấn")))); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 5) return AACL(@"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate hoặc Yandex rồi lưu trên thiết bị. Yandex không dịch được thì tự dùng Google. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được. Một số màn hình cần mở lại để áp dụng.");
+    if (s == 5) return AACL(@"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate, Yandex hoặc Bing rồi lưu trên thiết bị. Công cụ đã chọn không dịch được thì tự dùng công cụ khác. Chữ được thay ngay trên màn hình khi bản dịch về, không cần thoát ra vào lại; chuỗi của dylib đã chọn được tự dịch trước ở nền. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được.");
     if (s == 3) return AACL(@"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.");
     if (s == 2) return nil;
     return s == 1 ? AACL(@"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu.") : nil;
@@ -4977,10 +5257,10 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)extPickEngine {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Công cụ dịch")
-        message:AACL(@"Yandex không dịch được chuỗi nào thì tự dùng Google Translate. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.")
+        message:AACL(@"Yandex hoặc Bing không dịch được chuỗi nào thì tự dùng Google Translate; Google lỗi thì tự dùng Bing. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.")
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) ws = self;
-    for (NSInteger i = 0; i < 2; i++) {
+    for (NSInteger i = 0; i < 3; i++) {
         NSString *t = AACExtEngineName(i);
         if (gExtEngine == i) t = [@"✓ " stringByAppendingString:t];
         [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
