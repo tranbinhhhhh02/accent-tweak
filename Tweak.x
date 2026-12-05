@@ -252,22 +252,22 @@ static NSDictionary *AACLangEnglish(void) {
         @"Hành vi": @"Behavior",
         @"Bàn phím": @"Keyboard",
         @"Màu nhấn": @"Accent color",
-        @"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.": @"Choose a font, then fully close and reopen the app to apply it. Fonts are stored separately for each app. Swipe left to delete a font.",
-        @"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu.": @"Dimmed button = nothing to do yet. B/I/U use the accent color when the selection has that formatting. TrollPad moves the shortcuts onto the suggestions row.\nKayoko or CopyLog (only one at a time): the button sits at the right of the dock, level with the globe key.",
+        @"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại. Vuốt trái để xoá.": @"Fonts are saved per app and apply after relaunch. Swipe left to delete.",
+        @"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.": @"Dimmed: no action available. B/I/U light up when the selection is formatted. TrollPad moves shortcuts to the suggestion bar.\nEnable either Kayoko or CopyLog; its button sits at the right of the dock.",
         @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
         @"Nhập phông chữ…": @"Import font…",
         @"Chọn tệp OTF, TTF hoặc TTC trong Tệp": @"Choose an OTF, TTF or TTC file from Files",
         @"Chạy nền (Keep-Alive)": @"Background running (Keep-Alive)",
         @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.": @"Keeps the app active in the background or when the screen is locked.",
-        @"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).": @"Keeps the app active in the background (using automatic declaration).",
-        @"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.": @"The app does not declare an audio background mode — turn on Declare background mode.",
+        @"Giữ ứng dụng hoạt động khi chạy nền (khai báo tự động).": @"Keeps the app active in the background (auto-declared).",
+        @"Chưa khai báo nền âm thanh — bật Khai báo chạy nền.": @"No audio background mode declared — turn on Declare background mode.",
         @"Khai báo chạy nền": @"Declare background mode",
         @"Info.plist đã có sẵn chế độ nền.": @"Info.plist already has a background mode.",
-        @"Tự thêm chế độ nền, không cần sửa Info.plist.": @"Adds the background mode automatically, no need to edit Info.plist.",
+        @"Tự thêm chế độ nền, không cần sửa Info.plist.": @"Adds the background mode automatically, no Info.plist edit needed.",
         @"Ẩn thanh trạng thái": @"Hide status bar",
         @"Ẩn giờ, pin, sóng ở đầu màn hình.": @"Hides the clock, battery and signal at the top of the screen.",
         @"Ẩn thanh Home": @"Hide Home bar",
-        @"Thanh Home tự ẩn khi không chạm.": @"The Home bar hides itself when not touched.",
+        @"Thanh Home tự ẩn khi không chạm.": @"Hides the Home bar when idle.",
         @"Xoá lịch sử bảng tạm…": @"Clear clipboard history…",
         @"Thanh phím tắt": @"Shortcut bar",
         @"Dạng TrollPad": @"TrollPad style",
@@ -279,7 +279,7 @@ static NSDictionary *AACLangEnglish(void) {
         @"Chọn màu…": @"Choose color…",
         @"Lỗi crash lần trước": @"Last crash error",
         @"Mở lại ứng dụng": @"Reopen the app",
-        @"Đóng hẳn ứng dụng rồi mở lại để áp dụng thay đổi phông chữ.": @"Fully close the app and reopen it to apply the font change.",
+        @"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.": @"Fully close and reopen the app to apply the font.",
         @"Đã hiểu": @"Got it",
         @"Không nhập được": @"Could not import",
         @"Tệp không phải phông chữ hợp lệ (OTF, TTF, TTC).": @"The file is not a valid font (OTF, TTF, TTC).",
@@ -324,7 +324,7 @@ static NSDictionary *AACLangEnglish(void) {
         @"mục đã chép": @"copied items",
         @"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm": @"No favorites yet\nHold a card, then choose Favorite to add one",
         @"Lần chạy trước bị crash": @"The last run crashed",
-        @"Nội dung lỗi đã được sao chép vào clipboard. Hãy dán và gửi để được sửa. (Cũng xem được trong Cài đặt tweak → Lỗi crash lần trước.)": @"The error details were copied to the clipboard. Paste and send them so it can be fixed. (You can also see them in the tweak settings → Last crash error.)",
+        @"Nhật ký lỗi đã được sao chép. Hãy gửi cho tác giả để khắc phục. Xem lại tại Cài đặt → Lỗi crash lần trước.": @"The crash log has been copied. Send it to the developer for a fix. View it again in Settings → Last crash error.",
         @"Ngôn ngữ": @"Language",
         @"Thêm bản dịch": @"Add translation",
         @"Nhập mã ngôn ngữ…": @"Enter language code…",
@@ -335,47 +335,41 @@ static NSDictionary *AACLangEnglish(void) {
         @"Đang dịch…": @"Translating…",
         @"Đã thêm bản dịch": @"Translation added",
         @"Dịch thất bại: %@": @"Translation failed: %@",
-        @"Mọi văn bản của tweak được dịch tự động bằng Google Translate và lưu trên thiết bị. Một số phần giao diện áp dụng đầy đủ sau khi mở lại ứng dụng.": @"All of the tweak texts are translated automatically with Google Translate and stored on the device. Some parts of the interface fully apply after reopening the app.",
+        @"Bản dịch được tạo tự động bằng Google Translate và lưu trên thiết bị. Một số mục cần mở lại ứng dụng.": @"Translations are generated by Google Translate and stored on device. Some items require relaunching the app.",
         @"Dịch dylib ngoài": @"Translate external dylib",
-        @"Dịch dylib ngoài (mọi ngôn ngữ → Việt)": @"Translate external dylib (any language → Vietnamese)",
-        @"Dịch chữ ngoại ngữ (Trung, Anh, Nhật, Hàn, Nga, Thái…) hiển thị bởi dylib khác trong cùng ứng dụng.": @"Translates foreign-language text (Chinese, English, Japanese, Korean, Russian, Thai…) shown by other dylibs inside the same app.",
+        @"Dịch chữ ngoại ngữ do dylib khác hiển thị trong ứng dụng.": @"Translates foreign text shown by other dylibs in the app.",
         @"Dylib cần dịch": @"Dylib to translate",
         @"Tất cả chữ ngoại ngữ": @"All foreign text",
-        @"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái, Ả Rập…) trong ứng dụng": @"Translates any non-Latin text (Chinese, Japanese, Korean, Russian, Thai, Arabic…) in the app",
+        @"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái…)": @"Translates all non-Latin text (Chinese, Japanese, Korean, Russian, Thai…)",
         @"Chưa được nạp": @"Not loaded",
         @"Dịch trước toàn bộ chuỗi": @"Pre-translate all strings",
         @"Nhập bản dịch (.json / .strings)…": @"Import translations (.json / .strings)…",
-        @"Dùng bản dịch của bạn thay cho Google Translate": @"Use your own translations instead of Google Translate",
+        @"Dùng bản dịch riêng thay cho bản dịch tự động": @"Use your own translations instead of machine translation",
         @"Xoá bộ nhớ dịch…": @"Clear translation memory…",
         @"Xoá bộ nhớ dịch": @"Clear translation memory",
         @"Xoá bộ nhớ dịch tự động": @"Clear automatic translations",
         @"Xoá cả bản dịch nhập tay": @"Also clear imported translations",
-        @"Chưa thấy dylib này đang chạy trong ứng dụng": @"This dylib is not running in the app",
-        @"Chuỗi cần dịch: %lu · đã dịch: %lu": @"Strings to translate: %lu · translated: %lu",
         @"Bộ nhớ dịch: %lu chuỗi · nhập tay: %lu": @"Translation memory: %lu strings · imported: %lu",
-        @"Đang dịch %lu chuỗi ở nền. Văn bản sẽ tự đổi sang tiếng Việt khi có bản dịch.": @"Translating %lu strings in the background. Text will switch to Vietnamese when translations arrive.",
-        @"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn các dylib để dịch trước.": @"All foreign text mode: strings are translated as they appear on screen. Choose a dylib to pre-translate its strings.",
-        @"Không tìm thấy chuỗi ngoại ngữ nào của dylib này. Hãy kiểm tra dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found for this dylib. Check that it is injected into the app, or choose “All foreign text”.",
+        @"Đang dịch %lu chuỗi ở nền, văn bản sẽ tự cập nhật khi xong.": @"Translating %lu strings in the background; text updates automatically when done.",
+        @"Ở chế độ “Tất cả chữ ngoại ngữ”, chuỗi được dịch khi hiện trên màn hình. Chọn dylib cụ thể để dịch trước.": @"In “All foreign text” mode, strings are translated as they appear. Select specific dylibs to pre-translate.",
         @"Chưa thấy dylib nào đang chạy trong ứng dụng": @"None of the selected dylibs is running in the app",
         @"Dylib đã nạp: %lu/%lu · chuỗi cần dịch: %lu · đã dịch: %lu": @"Loaded dylibs: %lu/%lu · strings to translate: %lu · translated: %lu",
-        @"Không tìm thấy chuỗi ngoại ngữ nào của các dylib đã chọn. Hãy kiểm tra các dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found for the selected dylibs. Check that they are injected into the app, or choose “All foreign text”.",
-        @"Chạm để chọn hoặc bỏ chọn nhiều dylib đã được tiêm cùng ứng dụng. Chỉ chữ của các dylib đã chọn mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả chữ ngoại ngữ” nếu không tìm thấy chữ của dylib.": @"Tap to select or deselect several dylibs injected into the app. Only the selected dylibs' text is translated; posts and messages stay unchanged. Choose “All foreign text” if a dylib's text is not found.",
+        @"Không tìm thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã được tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found in the selected dylibs. Check that they are injected, or choose “All foreign text”.",
+        @"Có thể chọn nhiều dylib. Chỉ chữ của dylib đã chọn được dịch; bài viết và tin nhắn giữ nguyên. Không tìm thấy chữ của dylib thì chọn “Tất cả chữ ngoại ngữ”.": @"Multiple dylibs can be selected. Only their text is translated; posts and messages stay unchanged. If a dylib's text isn't found, choose “All foreign text”.",
         @"Đã nhập": @"Imported",
         @"Đã nhập %lu bản dịch.": @"Imported %lu translations.",
-        @"Tệp không chứa cặp chữ gốc – bản dịch hợp lệ (.json hoặc .strings).": @"The file has no valid source – translation pairs (.json or .strings).",
-        @"Chữ ngoại ngữ do dylib khác hiển thị được Google Translate tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) rồi lưu trên thiết bị. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được. Một số màn hình cần mở lại để áp dụng.": @"Foreign text shown by other dylibs is language-detected and translated to Vietnamese (sentences start with a capital letter) with Google Translate, then stored on the device. Latin-script text (English, French…) is only translated when a specific dylib is chosen. Text drawn as images or by SwiftUI/Metal cannot be translated. Some screens need reopening to apply.",
-        @"Chọn dylib đã được tiêm cùng ứng dụng. Chỉ chữ của dylib đó mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả” nếu không tìm thấy chữ của dylib.": @"Choose a dylib injected into the app. Only that dylib's text is translated; posts and messages stay unchanged. Choose “All” if the dylib's text is not found.",
+        @"Tệp không chứa bản dịch hợp lệ (.json hoặc .strings).": @"The file contains no valid translations (.json or .strings).",
         @"Xuất file dịch": @"Export translation file",
-        @"Lưu bản dịch thành tệp .strings hoặc .json để chia sẻ hoặc nhập lại": @"Save translations as a .strings or .json file to share or import again",
+        @"Lưu bản dịch ra tệp .strings hoặc .json": @"Save translations as a .strings or .json file",
         @"Có %lu chuỗi đã dịch. Chọn định dạng tệp.": @"%lu strings translated. Choose a file format.",
         @"Tệp .strings": @".strings file",
         @"Tệp .json": @".json file",
-        @"Chưa có bản dịch nào để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc để chuỗi được dịch.": @"There are no translations to export yet. Run “Pre-translate all strings” or use the app for a while so strings get translated.",
+        @"Chưa có bản dịch để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.": @"No translations to export yet. Run “Pre-translate all strings” or use the app for a while.",
         @"Không xuất được": @"Export failed",
         @"Không thể ghi tệp dịch.": @"The translation file could not be written.",
         @"Công cụ dịch": @"Translation engine",
-        @"Yandex hoặc Bing không dịch được chuỗi nào thì tự dùng Google Translate; Google lỗi thì tự dùng Bing. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.": @"Strings Yandex or Bing cannot translate fall back to Google Translate; if Google fails, Bing is used. Saved translations are kept; clear the translation memory to translate again with the new engine.",
-        @"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate, Yandex hoặc Bing rồi lưu trên thiết bị. Công cụ đã chọn không dịch được thì tự dùng công cụ khác. Chữ được thay ngay trên màn hình khi bản dịch về, không cần thoát ra vào lại; chuỗi của dylib đã chọn được tự dịch trước ở nền. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được.": @"Foreign text from other dylibs is language-detected and translated to Vietnamese (sentences start with a capital letter) with Google Translate, Yandex or Bing, then stored on the device. If the chosen engine fails, another one is used. Text is replaced on screen as soon as the translation arrives, without leaving and reopening; strings of the selected dylibs are pre-translated in the background. Latin-script text (English, French…) is only translated when a specific dylib is chosen. String constants of the selected dylib are replaced directly with the translation; choosing “All foreign text” applies this to the app too. Turning it off needs an app restart. Text drawn as images or by SwiftUI/Metal cannot be translated.",
+        @"Công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch đã lưu được giữ nguyên; xoá bộ nhớ dịch để dịch lại bằng công cụ mới.": @"If an engine fails, another is used automatically. Saved translations are kept; clear the translation memory to retranslate with the new engine.",
+        @"Tự nhận diện và dịch sang tiếng Việt bằng Google, Yandex hoặc Bing; công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch lưu trên thiết bị và hiển thị ngay. Chữ Latin chỉ được dịch khi chọn dylib cụ thể. Không hỗ trợ chữ dạng ảnh hoặc SwiftUI/Metal. Tắt cần mở lại ứng dụng.": @"Auto-detects and translates into Vietnamese using Google, Yandex or Bing, switching engines on failure. Translations are stored on device and applied instantly. Latin text is translated only when a specific dylib is selected. Text rendered as images or by SwiftUI/Metal is not supported. Turning off requires relaunching the app.",
         };
     });
     return t;
@@ -4694,7 +4688,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return s == 1 ? AACL(@"Mọi văn bản của tweak được dịch tự động bằng Google Translate và lưu trên thiết bị. Một số phần giao diện áp dụng đầy đủ sau khi mở lại ứng dụng.") : nil;
+    return s == 1 ? AACL(@"Bản dịch được tạo tự động bằng Google Translate và lưu trên thiết bị. Một số mục cần mở lại ứng dụng.") : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -4768,7 +4762,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 1 + (NSInteger)self.imgs.count; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return AACL(@"Chạm để chọn hoặc bỏ chọn nhiều dylib đã được tiêm cùng ứng dụng. Chỉ chữ của các dylib đã chọn mới bị dịch, nội dung bài viết và tin nhắn giữ nguyên. Chọn “Tất cả chữ ngoại ngữ” nếu không tìm thấy chữ của dylib.");
+    return AACL(@"Có thể chọn nhiều dylib. Chỉ chữ của dylib đã chọn được dịch; bài viết và tin nhắn giữ nguyên. Không tìm thấy chữ của dylib thì chọn “Tất cả chữ ngoại ngữ”.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -4776,7 +4770,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     if (ip.row == 0) {
         c.textLabel.text = AACL(@"Tất cả chữ ngoại ngữ");
-        c.detailTextLabel.text = AACL(@"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái, Ả Rập…) trong ứng dụng");
+        c.detailTextLabel.text = AACL(@"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái…)");
         c.accessoryType = gExtDylibs.count ? UITableViewCellAccessoryNone : UITableViewCellAccessoryCheckmark;
         return c;
     }
@@ -4895,10 +4889,10 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { if (s == 5) return AACL(@"Dịch dylib ngoài"); return s == 4 ? nil : (s == 3 ? AACL(@"Phông chữ") : (s == 2 ? AACL(@"Hành vi") : (s == 1 ? AACL(@"Bàn phím") : AACL(@"Màu nhấn")))); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 5) return AACL(@"Chữ ngoại ngữ do dylib khác hiển thị được tự nhận diện ngôn ngữ, dịch sang tiếng Việt (viết hoa chữ đầu câu) bằng Google Translate, Yandex hoặc Bing rồi lưu trên thiết bị. Công cụ đã chọn không dịch được thì tự dùng công cụ khác. Chữ được thay ngay trên màn hình khi bản dịch về, không cần thoát ra vào lại; chuỗi của dylib đã chọn được tự dịch trước ở nền. Chữ Latin (Anh, Pháp…) chỉ dịch khi chọn một dylib cụ thể. Chuỗi hằng của dylib đã chọn được thay thẳng bằng bản dịch; chọn “Tất cả chữ ngoại ngữ” thì áp dụng cả cho ứng dụng. Tắt cần mở lại ứng dụng. Chữ vẽ thành hình ảnh hoặc do SwiftUI/Metal vẽ không dịch được.");
-    if (s == 3) return AACL(@"Chọn phông rồi đóng hẳn ứng dụng và mở lại để áp dụng. Phông được lưu riêng cho từng ứng dụng. Vuốt sang trái để xoá phông.");
+    if (s == 5) return AACL(@"Tự nhận diện và dịch sang tiếng Việt bằng Google, Yandex hoặc Bing; công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch lưu trên thiết bị và hiển thị ngay. Chữ Latin chỉ được dịch khi chọn dylib cụ thể. Không hỗ trợ chữ dạng ảnh hoặc SwiftUI/Metal. Tắt cần mở lại ứng dụng.");
+    if (s == 3) return AACL(@"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại. Vuốt trái để xoá.");
     if (s == 2) return nil;
-    return s == 1 ? AACL(@"Nút mờ = chưa có thao tác. B/I/U đổi màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nKayoko hoặc CopyLog (chỉ bật một): nút ở góc phải dock, ngang hàng quả địa cầu.") : nil;
+    return s == 1 ? AACL(@"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.") : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -4952,9 +4946,9 @@ static BOOL HostDeclaresAudioRaw(void) {
             if (HostDeclaresAudioRaw())
                 kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.");
             else if (gBgDeclare)
-                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền (đang dùng khai báo tự động).");
+                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền (khai báo tự động).");
             else
-                kc.detailTextLabel.text = AACL(@"Ứng dụng chưa khai báo nền âm thanh — hãy bật Khai báo chạy nền.");
+                kc.detailTextLabel.text = AACL(@"Chưa khai báo nền âm thanh — bật Khai báo chạy nền.");
         } else if (ip.row == 1) {
             kc.textLabel.text = AACL(@"Khai báo chạy nền");
             kc.detailTextLabel.text = HostDeclaresAudioRaw() ? AACL(@"Info.plist đã có sẵn chế độ nền.")
@@ -5066,7 +5060,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)fontNotice {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
-        message:AACL(@"Đóng hẳn ứng dụng rồi mở lại để áp dụng thay đổi phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
+        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -5119,7 +5113,7 @@ static BOOL HostDeclaresAudioRaw(void) {
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:5] withRowAnimation:UITableViewRowAnimationNone];
         NSString *ttl = total ? AACL(@"Đã nhập") : AACL(@"Không nhập được");
         NSString *msg = total ? [NSString stringWithFormat:AACL(@"Đã nhập %lu bản dịch."), (unsigned long)total]
-                              : AACL(@"Tệp không chứa cặp chữ gốc – bản dịch hợp lệ (.json hoặc .strings).");
+                              : AACL(@"Tệp không chứa bản dịch hợp lệ (.json hoặc .strings).");
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:ttl message:msg preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
@@ -5146,7 +5140,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     if (row == 0) {
         c.textLabel.text = AACL(@"Dịch dylib ngoài");
-        c.detailTextLabel.text = AACL(@"Dịch chữ ngoại ngữ (Trung, Anh, Nhật, Hàn, Nga, Thái…) hiển thị bởi dylib khác trong cùng ứng dụng.");
+        c.detailTextLabel.text = AACL(@"Dịch chữ ngoại ngữ do dylib khác hiển thị trong ứng dụng.");
         c.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *sw = [UISwitch new];
         sw.on = [d boolForKey:kExtOnKey];
@@ -5167,11 +5161,11 @@ static BOOL HostDeclaresAudioRaw(void) {
     } else if (row == 4) {
         c.textLabel.text = AACL(@"Nhập bản dịch (.json / .strings)…");
         c.textLabel.textColor = self.view.tintColor;
-        c.detailTextLabel.text = AACL(@"Dùng bản dịch của bạn thay cho Google Translate");
+        c.detailTextLabel.text = AACL(@"Dùng bản dịch riêng thay cho bản dịch tự động");
     } else if (row == 5) {
         c.textLabel.text = AACL(@"Xuất file dịch");
         c.textLabel.textColor = self.view.tintColor;
-        c.detailTextLabel.text = AACL(@"Lưu bản dịch thành tệp .strings hoặc .json để chia sẻ hoặc nhập lại");
+        c.detailTextLabel.text = AACL(@"Lưu bản dịch ra tệp .strings hoặc .json");
     } else {
         c.textLabel.text = AACL(@"Xoá bộ nhớ dịch…");
         c.textLabel.textColor = UIColor.systemRedColor;
@@ -5187,9 +5181,9 @@ static BOOL HostDeclaresAudioRaw(void) {
     } else if (row == 3) {
         NSUInteger n = AACExtPretranslate();
         NSString *msg;
-        if (!gExtDylibs.count) msg = AACL(@"Đang ở chế độ dịch mọi chữ ngoại ngữ: chuỗi sẽ được dịch khi xuất hiện trên màn hình. Hãy chọn các dylib để dịch trước.");
-        else if (n == 0) msg = AACL(@"Không tìm thấy chuỗi ngoại ngữ nào của các dylib đã chọn. Hãy kiểm tra các dylib đã được tiêm cùng ứng dụng hoặc chọn “Tất cả chữ ngoại ngữ”.");
-        else msg = [NSString stringWithFormat:AACL(@"Đang dịch %lu chuỗi ở nền. Văn bản sẽ tự đổi sang tiếng Việt khi có bản dịch."), (unsigned long)n];
+        if (!gExtDylibs.count) msg = AACL(@"Ở chế độ “Tất cả chữ ngoại ngữ”, chuỗi được dịch khi hiện trên màn hình. Chọn dylib cụ thể để dịch trước.");
+        else if (n == 0) msg = AACL(@"Không tìm thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã được tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.");
+        else msg = [NSString stringWithFormat:AACL(@"Đang dịch %lu chuỗi ở nền, văn bản sẽ tự cập nhật khi xong."), (unsigned long)n];
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Dịch trước toàn bộ chuỗi") message:msg preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
@@ -5206,7 +5200,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     NSDictionary *d = AACExtExportDict();
     if (!d.count) {
         UIAlertController *no = [UIAlertController alertControllerWithTitle:AACL(@"Xuất file dịch")
-            message:AACL(@"Chưa có bản dịch nào để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc để chuỗi được dịch.")
+            message:AACL(@"Chưa có bản dịch để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.")
             preferredStyle:UIAlertControllerStyleAlert];
         [no addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:no animated:YES completion:nil];
@@ -5257,7 +5251,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)extPickEngine {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Công cụ dịch")
-        message:AACL(@"Yandex hoặc Bing không dịch được chuỗi nào thì tự dùng Google Translate; Google lỗi thì tự dùng Bing. Bản dịch đã lưu được giữ nguyên; muốn dịch lại bằng công cụ mới hãy xoá bộ nhớ dịch.")
+        message:AACL(@"Công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch đã lưu được giữ nguyên; xoá bộ nhớ dịch để dịch lại bằng công cụ mới.")
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) ws = self;
     for (NSInteger i = 0; i < 3; i++) {
@@ -9425,7 +9419,7 @@ static void NotifyPrevCrash(int attempt) {
     [ud setObject:t forKey:@"AccentColorAll_CrashNotified"];
     UIPasteboard.generalPasteboard.string = t;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Lần chạy trước bị crash")
-        message:AACL(@"Nội dung lỗi đã được sao chép vào clipboard. Hãy dán và gửi để được sửa. (Cũng xem được trong Cài đặt tweak → Lỗi crash lần trước.)")
+        message:AACL(@"Nhật ký lỗi đã được sao chép. Hãy gửi cho tác giả để khắc phục. Xem lại tại Cài đặt → Lỗi crash lần trước.")
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [top presentViewController:ac animated:YES completion:nil];
