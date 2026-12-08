@@ -15,6 +15,8 @@
 #include <mach/mach.h>
 #include <mach-o/loader.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <pthread.h>
+#include <os/lock.h>
 #if defined(__arm64e__) && __has_include(<ptrauth.h>)
 #include <ptrauth.h>
 #endif
@@ -102,7 +104,7 @@ static __thread BOOL gTintBypass;
 - (void)setContentsMultiplyColor:(CGColorRef)c;
 @end
 
-static inline BOOL OnMain(void) { return [NSThread isMainThread]; }
+static inline BOOL OnMain(void) { return pthread_main_np() != 0; }
 static inline const CGFloat *AccRGB(void) { return gDark ? gRGBD : gRGBL; }
 
 static char gSigPath[1024];
@@ -2519,9 +2521,29 @@ static void AACExtForceView(UIView *v, int depth) {
 static const void *kAACExtSweepKey = &kAACExtSweepKey;
 static const void *kAACExtTrailKey = &kAACExtTrailKey;
 
+static const void *kAACExtScrollSweepKey = &kAACExtScrollSweepKey;
+static const void *kAACExtScrollTrailKey = &kAACExtScrollTrailKey;
+
 // Bảng / danh sách do dylib đã chọn cung cấp dữ liệu: dịch mọi ô, tiêu đề nhóm, chân nhóm đang hiển thị.
+// layoutSubviews chạy mỗi khung hình khi cuộn: giới hạn tần suất quét (có một lần quét bù ở cuối).
 static void AACExtSweepScroll(UIScrollView *sv) {
     if (!gExtOn || !gExtDylibKeys.count || gExtSweeping || !NSThread.isMainThread) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    NSNumber *last = objc_getAssociatedObject(sv, kAACExtScrollSweepKey);
+    if (last && now - last.doubleValue < 0.12) {
+        if (!objc_getAssociatedObject(sv, kAACExtScrollTrailKey)) {
+            objc_setAssociatedObject(sv, kAACExtScrollTrailKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIScrollView *ws = sv;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIScrollView *s = ws;
+                if (!s) return;
+                objc_setAssociatedObject(s, kAACExtScrollTrailKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                AACExtSweepScroll(s);
+            });
+        }
+        return;
+    }
+    objc_setAssociatedObject(sv, kAACExtScrollSweepKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!AACExtViewOwnedBySelected(sv)) return;
     gExtSweeping = YES;
     @try {
@@ -3269,8 +3291,17 @@ static UIImage *FlatFinish(CGContextRef ctx, uint8_t *buf, CGFloat scale) {
     return out;
 }
 
+// Ảnh không có kênh alpha (ảnh chụp, avatar JPEG…) không thể là biểu tượng nền trong suốt:
+// bỏ qua ngay, không phải vẽ lại ảnh trên luồng chính (nguyên nhân giật khi cuộn danh sách nhiều ảnh).
+static BOOL AACCGOpaque(CGImageRef cg) {
+    if (!cg) return NO;
+    CGImageAlphaInfo ai = CGImageGetAlphaInfo(cg);
+    return ai == kCGImageAlphaNone || ai == kCGImageAlphaNoneSkipFirst || ai == kCGImageAlphaNoneSkipLast;
+}
+
 static int CGImageIsBlackMono(CGImageRef cg) {
     if (!cg) return 0;
+    if (AACCGOpaque(cg)) return 0;
     if (!RATE_LIMIT(120)) return -1;
     int res = 0;
     enum { N = 24 };
@@ -3329,6 +3360,49 @@ static BOOL KbName(NSString *cn) {
     return [cn hasPrefix:@"UIKB"] || [cn containsString:@"Keyboard"] || [cn containsString:@"UIInputWindow"];
 }
 
+// ---------------------------------------------------------------- bộ nhớ đệm tên lớp
+// Các hook layout / màu gọi NSStringFromClass + containsString hàng nghìn lần mỗi giây (mỗi lần tạo chuỗi mới)
+// → giật khi cuộn. Kết quả theo tên lớp không bao giờ đổi nên tính một lần cho mỗi lớp rồi lưu lại.
+static BOOL KbBadName(NSString *cn);
+static BOOL GlassName(NSString *cn);
+
+enum {
+    AACN_KB       = 1u << 0,
+    AACN_KBBAD    = 1u << 1,
+    AACN_GLASS    = 1u << 2,
+    AACN_BACKDROP = 1u << 3,
+    AACN_SHADOW   = 1u << 4,
+    AACN_CTRL     = 1u << 5,
+    AACN_VALID    = 1u << 30
+};
+
+static CFMutableDictionaryRef gClsFlags;
+static os_unfair_lock gClsLock = OS_UNFAIR_LOCK_INIT;
+
+static uint32_t AACClassFlags(Class c) {
+    if (!c) return 0;
+    uintptr_t v = 0;
+    os_unfair_lock_lock(&gClsLock);
+    if (gClsFlags) v = (uintptr_t)CFDictionaryGetValue(gClsFlags, (__bridge const void *)c);
+    os_unfair_lock_unlock(&gClsLock);
+    if (v) return (uint32_t)v;
+    NSString *cn = NSStringFromClass(c) ?: @"";
+    uint32_t f = AACN_VALID;
+    if (KbName(cn)) f |= AACN_KB;
+    if (KbBadName(cn)) f |= AACN_KBBAD;
+    if (GlassName(cn)) f |= AACN_GLASS;
+    if ([cn containsString:@"Backdrop"] || [cn containsString:@"UISwitch"]) f |= AACN_BACKDROP;
+    if ([cn containsString:@"Shadow"]) f |= AACN_SHADOW;
+    if ([cn containsString:@"UISwitch"] || [cn containsString:@"Slider"]) f |= AACN_CTRL;
+    os_unfair_lock_lock(&gClsLock);
+    if (!gClsFlags) gClsFlags = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+    if (gClsFlags) CFDictionarySetValue(gClsFlags, (__bridge const void *)c, (const void *)(uintptr_t)f);
+    os_unfair_lock_unlock(&gClsLock);
+    return f;
+}
+
+static inline uint32_t AACObjFlags(id o) { return o ? AACClassFlags([o class]) : 0; }
+
 static BOOL ViewInKeyboard(UIView *v) {
     if (!v) return NO;
     if (gOwnUI > 0) {
@@ -3337,9 +3411,9 @@ static BOOL ViewInKeyboard(UIView *v) {
             if (objc_getAssociatedObject(p, kNoTouch)) return NO;
     }
     UIWindow *w = v.window;
-    if (w && KbName(NSStringFromClass(w.class))) return YES;
+    if (w && (AACObjFlags(w) & AACN_KB)) return YES;
     for (int i = 0; i < 10 && v; i++, v = v.superview)
-        if (KbName(NSStringFromClass(v.class))) return YES;
+        if (AACObjFlags(v) & AACN_KB) return YES;
     return NO;
 }
 
@@ -3347,10 +3421,10 @@ static BOOL IsKeyboardLayer(CALayer *l) {
     BOOL checked = NO;
     for (int i = 0; i < 10 && l; i++, l = l.superlayer) {
         if (gOwnUI > 0 && objc_getAssociatedObject(l, kNoTouch)) return NO;
-        if (KbName(NSStringFromClass(l.class))) return YES;
+        if (AACObjFlags(l) & AACN_KB) return YES;
         id d = l.delegate;
         if (d) {
-            if (KbName(NSStringFromClass([d class]))) return YES;
+            if (AACObjFlags(d) & AACN_KB) return YES;
             if (!checked && [d isKindOfClass:UIView.class]) {
                 checked = YES;
                 if (ViewInKeyboard((UIView *)d)) return YES;
@@ -3391,7 +3465,7 @@ static BOOL SpaceKeyLabel(UIView *lb) {
     if (!w) return NO;
     UIView *p = lb;
     for (int i = 0; i < 8 && p; i++, p = p.superview)
-        if (KbBadName(NSStringFromClass(p.class))) return NO;
+        if (AACObjFlags(p) & AACN_KBBAD) return NO;
     CGSize b = lb.bounds.size;
     CGPoint c = [lb convertPoint:CGPointMake(b.width / 2, b.height / 2) toView:nil];
     c = [w convertPoint:c toCoordinateSpace:UIScreen.mainScreen.coordinateSpace];
@@ -3403,9 +3477,9 @@ static BOOL SpaceKeyLayer(CALayer *l) {
     CGPoint pt = CGPointMake(b.width / 2, b.height / 2);
     CALayer *p = l;
     for (int i = 0; i < 30 && p; i++) {
-        if (KbBadName(NSStringFromClass(p.class))) return NO;
+        if (AACObjFlags(p) & AACN_KBBAD) return NO;
         id d = p.delegate;
-        if (d && KbBadName(NSStringFromClass([d class]))) return NO;
+        if (d && (AACObjFlags(d) & AACN_KBBAD)) return NO;
         CALayer *sup = p.superlayer;
         if (!sup) break;
         pt = [p convertPoint:pt toLayer:sup];
@@ -3492,7 +3566,7 @@ static CGImageRef KbRecolor(CGImageRef src, CALayer *l) {
     if (w < 8 || h < 8 || w > 1600 || h > 500) return NULL;
     BOOL big = w > 400;
     BOOL spaceOK = big && l && SpaceKeyLayer(l);
-    if (!gKbCache) { gKbCache = [NSCache new]; gKbCache.countLimit = 400; }
+    if (!gKbCache) { gKbCache = [NSCache new]; gKbCache.countLimit = 400; gKbCache.totalCostLimit = 24 * 1024 * 1024; }
     NSString *key = [NSString stringWithFormat:@"%p:%d:%d", src, gVersion * 2 + (gDark ? 1 : 0), spaceOK ? 1 : 0];
     NSArray *e = [gKbCache objectForKey:key];
     if (!e) {
@@ -3502,7 +3576,7 @@ static CGImageRef KbRecolor(CGImageRef src, CALayer *l) {
         CGImageRef o = KbRender(src, w, h, spaceOK, &mode);
         e = @[(__bridge id)src, o ? (__bridge id)o : (id)NSNull.null, @(mode)];
         if (o) CGImageRelease(o);
-        [gKbCache setObject:e forKey:key];
+        [gKbCache setObject:e forKey:key cost:(o ? w * h * 4 : 64)];
     }
     int mode = [e[2] intValue];
     if (!mode) return NULL;
@@ -3680,8 +3754,7 @@ static void KbImageFix(UIImageView *iv) {
 
 static BOOL NearControl(CALayer *l) {
     for (int i = 0; i < 4 && l; i++, l = l.superlayer) {
-        NSString *cn = NSStringFromClass(l.class);
-        if ([cn containsString:@"UISwitch"] || [cn containsString:@"Slider"]) return YES;
+        if (AACObjFlags(l) & AACN_CTRL) return YES;
     }
     return NO;
 }
@@ -3727,14 +3800,21 @@ static BOOL SubtreeAccent(CALayer *l, int depth, int *budget) {
 }
 
 static BOOL ShadowNamed(CALayer *l) {
-    if ([NSStringFromClass(l.class) containsString:@"Shadow"]) return YES;
+    if (AACObjFlags(l) & AACN_SHADOW) return YES;
     id d = l.delegate;
-    return d && [NSStringFromClass([d class]) containsString:@"Shadow"];
+    return d && (AACObjFlags(d) & AACN_SHADOW);
 }
 
+static BOOL ShadowEligibleCore(CALayer *l);
+
+// Cùng kết quả như trước, nhưng phép kiểm tra bàn phím (đắt nhất) chỉ chạy khi các điều kiện rẻ đã thoả.
 static BOOL ShadowEligible(CALayer *l) {
     if (!gMaster || !OnMain()) return NO;
-    if (IsKeyboardLayer(l)) return NO;
+    if (!ShadowEligibleCore(l)) return NO;
+    return !IsKeyboardLayer(l);
+}
+
+static BOOL ShadowEligibleCore(CALayer *l) {
     if (objc_getAssociatedObject(l, kNoShadow)) return YES;
     if (ShadowNamed(l)) {
         CGSize z = l.bounds.size;
@@ -3780,7 +3860,11 @@ static void GlowCheck(CALayer *l) {
 
 static void MarkInk(CALayer *l) {
     if (!l || !OnMain()) return;
-    objc_setAssociatedObject(l, kInkTint, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // Ô bảng / nút đặt lại tintColor liên tục khi cuộn: chỉ lên lịch kiểm tra lại sau 0,3 giây, không tạo 3 block mỗi lần.
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    id prev = objc_getAssociatedObject(l, kInkTint);
+    if ([prev isKindOfClass:NSNumber.class] && now - [(NSNumber *)prev doubleValue] < 0.3) return;
+    objc_setAssociatedObject(l, kInkTint, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak CALayer *wl = l;
     double delays[3] = { 0.0, 0.3, 1.0 };
     for (int i = 0; i < 3; i++) {
@@ -3938,16 +4022,15 @@ static BOOL GlassName(NSString *cn) {
 
 static BOOL InGlassLayer(CALayer *l) {
     for (int i = 0; i < 8 && l; i++, l = l.superlayer) {
+        if (AACObjFlags(l) & AACN_GLASS) return YES;
         if (objc_getAssociatedObject(l, kCtl)) return YES;
-        if (GlassName(NSStringFromClass(l.class))) return YES;
     }
     return NO;
 }
 
 static BOOL InBackdropLayer(CALayer *l) {
     for (int i = 0; i < 3 && l; i++, l = l.superlayer) {
-        NSString *cn = NSStringFromClass(l.class);
-        if ([cn containsString:@"Backdrop"] || [cn containsString:@"UISwitch"]) return YES;
+        if (AACObjFlags(l) & AACN_BACKDROP) return YES;
     }
     return NO;
 }
@@ -3956,7 +4039,7 @@ static BOOL InControlView(UIView *v) {
     for (int i = 0; i < 6 && v; i++, v = v.superview) {
         if ([v isKindOfClass:UISwitch.class] || [v isKindOfClass:UISlider.class] ||
             [v isKindOfClass:UIVisualEffectView.class]) return YES;
-        if (GlassName(NSStringFromClass(v.class))) return YES;
+        if (AACObjFlags(v) & AACN_GLASS) return YES;
     }
     return NO;
 }
@@ -4021,22 +4104,28 @@ static void ArrowFix(CALayer *l) {
 
 static void TryBlack(CALayer *l) {
     if (!gOn[AACFill] || !OnMain()) return;
-    if (InGlassLayer(l)) return;
-    CGSize sz = l.bounds.size;
     if (l.contents || objc_getAssociatedObject(l, kImgView)) return;
+    CGColorRef bg = l.backgroundColor;
+    BOOL bgCand = IsFillCandidateCG(bg);
+    BOOL borderBlack = l.borderWidth > 0 && IsBlackCG(l.borderColor);
+    if (!bgCand && !borderBlack) return;
+    CGSize sz = l.bounds.size;
     BOOL round = sz.width > 0 && fabs(sz.width - sz.height) < 2 && l.cornerRadius >= sz.width * 0.45;
-    BOOL arrowBtn = round && sz.width >= 10 && sz.width <= 56 && l.sublayers.count > 0 &&
-                    IsBlackCG(l.backgroundColor) && !IsKeyboardLayer(l);
+    BOOL arrowShape = round && sz.width >= 10 && sz.width <= 56 && l.sublayers.count > 0 && IsBlackCG(bg);
+    BOOL sizeOK = sz.height >= 14 && sz.height <= 64 && sz.width >= 14;
+    // Không nhánh nào có thể đổi màu (nền đen/trắng to, v.v.): thoát trước khi duyệt cây layer.
+    if (!(bgCand && (sizeOK || arrowShape)) && !borderBlack) return;
+    if (InGlassLayer(l)) return;
+    BOOL arrowBtn = arrowShape && !IsKeyboardLayer(l);
     if (round && sz.width >= 40 && !arrowBtn) return;
     BOOL nested = LayerUnderFill(l.superlayer);
-    CGColorRef bg = l.backgroundColor;
-    BOOL cand = IsFillCandidateCG(bg) && !(IsWhiteCG(bg) && InControlKnob(l));
-    if (cand && ((sz.height >= 14 && sz.height <= 64 && sz.width >= 14 && (l.cornerRadius >= 6 || nested)) || arrowBtn)) {
+    BOOL cand = bgCand && !(IsWhiteCG(bg) && InControlKnob(l));
+    if (cand && ((sizeOK && (l.cornerRadius >= 6 || nested)) || arrowBtn)) {
         l.backgroundColor = CGFor(AACFill, NO);
         MarkFill(l, nil);
         if (arrowBtn) ArrowFix(l);
     }
-    if (l.borderWidth > 0 && IsBlackCG(l.borderColor) && (nested || LayerUnderFill(l))) {
+    if (borderBlack && (nested || LayerUnderFill(l))) {
         l.borderColor = CGFor(AACFill, NO);
     }
 }
@@ -4104,7 +4193,7 @@ static void TryBlackIconShape(CAShapeLayer *sh) {
 
 static NSHashTable *gPend;
 static volatile int32_t gHasPend;
-#define PEND_LOCK @"AACPend"
+static os_unfair_lock gPendLock = OS_UNFAIR_LOCK_INIT;
 
 static void RunCheck(CALayer *l, BOOL shape) {
     if (shape && [l isKindOfClass:CAShapeLayer.class]) {
@@ -4124,28 +4213,37 @@ static BOOL CheckDone(CALayer *l, BOOL shape) {
 }
 
 static void AddPending(CALayer *l, BOOL shape) {
-    @synchronized (PEND_LOCK) {
-        if (!gPend) gPend = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
-        if (gPend.count > 400) return;
+    BOOL added = NO;
+    os_unfair_lock_lock(&gPendLock);
+    if (!gPend) gPend = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    if (gPend.count <= 400) {
         [gPend addObject:l];
         gHasPend = 1;
+        added = YES;
     }
-    objc_setAssociatedObject(l, kPendShape, @(shape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    os_unfair_lock_unlock(&gPendLock);
+    if (added) objc_setAssociatedObject(l, kPendShape, @(shape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void PendingRun(CALayer *l) {
+    // Đường nhanh: layer chưa từng được đưa vào hàng chờ thì không có dấu kPendShape → không cần khoá chung.
+    NSNumber *ps = objc_getAssociatedObject(l, kPendShape);
+    if (!ps) return;
     BOOL has;
-    @synchronized (PEND_LOCK) { has = [gPend containsObject:l]; }
-    if (!has) return;
-    BOOL shape = [objc_getAssociatedObject(l, kPendShape) boolValue];
+    os_unfair_lock_lock(&gPendLock);
+    has = [gPend containsObject:l];
+    os_unfair_lock_unlock(&gPendLock);
+    if (!has) { objc_setAssociatedObject(l, kPendShape, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    BOOL shape = [ps boolValue];
     RunCheck(l, shape);
     int n = [objc_getAssociatedObject(l, kAttempts) intValue] + 1;
     objc_setAssociatedObject(l, kAttempts, @(n), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (n >= 8 || CheckDone(l, shape)) {
-        @synchronized (PEND_LOCK) {
-            [gPend removeObject:l];
-            if (!gPend.count) gHasPend = 0;
-        }
+        os_unfair_lock_lock(&gPendLock);
+        [gPend removeObject:l];
+        if (!gPend.count) gHasPend = 0;
+        os_unfair_lock_unlock(&gPendLock);
+        objc_setAssociatedObject(l, kPendShape, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -4174,6 +4272,10 @@ static UIImage *ShadowStripImage(UIImage *img) {
     if (sz.width < 14 || sz.height < 14 || sz.width > 64 || sz.height > 64) return img;
     NSNumber *state = objc_getAssociatedObject(img, kStripState);
     if (state) return state.boolValue ? (objc_getAssociatedObject(img, kStripOut) ?: img) : img;
+    if (AACCGOpaque(img.CGImage)) {
+        objc_setAssociatedObject(img, kStripState, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return img;
+    }
     if (!RATE_LIMIT(50)) return img;
 
     size_t w = 0, h = 0; CGContextRef ctx = NULL;
@@ -4243,6 +4345,9 @@ static UIImage *BlueImageRemap(UIImage *img) {
     if (state) {
         UIImage *cached = objc_getAssociatedObject(img, kBlueOut);
         if (cached && [objc_getAssociatedObject(img, kBlueStamp) intValue] == want) return cached;
+    } else if (AACCGOpaque(img.CGImage)) {
+        objc_setAssociatedObject(img, kBlueState, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return img;
     } else if (!RATE_LIMIT(60)) {
         return img;
     }
@@ -4302,6 +4407,9 @@ static UIImage *DualImageRemap(UIImage *img) {
     if (state) {
         UIImage *cached = objc_getAssociatedObject(img, kDualOut);
         if (cached && [objc_getAssociatedObject(img, kDualStamp) intValue] == want) return cached;
+    } else if (AACCGOpaque(img.CGImage)) {
+        objc_setAssociatedObject(img, kDualState, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return img;
     } else if (!RATE_LIMIT(40)) {
         return img;
     }
@@ -5628,6 +5736,9 @@ static void Setup(UIWindow *w) {
     if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
+    // Khi vào đa nhiệm, iOS chụp ảnh ứng dụng ở cả giao diện sáng và tối (đổi trait tạm thời ở nền).
+    // Không tô lại toàn bộ giao diện cho các lần đổi tạm này (gây giật/đơ lúc thoát ra và lúc quay lại).
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
     BOOL d = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     if (d == gDark) return;
     gDark = d;
@@ -7130,10 +7241,12 @@ static void KbTimerStop(void) {
 static void KbBarUpdateStates(void);
 static void KbTimerStart(void) {
     if (gKbTimer || !gKbBarOn) return;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
     gKbTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
         KbPbRefresh(NO);
         KbBarUpdateStates();
     }];
+    gKbTimer.tolerance = 0.1;
     [NSRunLoop.mainRunLoop addTimer:gKbTimer forMode:NSRunLoopCommonModes];
 }
 
@@ -8396,6 +8509,21 @@ static void KbInstallObservers(void) {
     }];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
         KbPbRefresh(YES);
+        KbBarUpdateStatesSoon();
+    }];
+    // Ở nền: dừng timer 0,5 giây của thanh phím tắt và trả bớt bộ nhớ đệm ảnh, để iOS không giết ứng dụng vì
+    // tốn CPU / bộ nhớ khi đang ở đa nhiệm (mở lại không bị tải lại).
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
+        KbTimerStop();
+        [gKbCache removeAllObjects];
+        [gClipImgs removeAllObjects];
+    }];
+    [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
+        KbBarUpdateStatesSoon();
+    }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
+        [gKbCache removeAllObjects];
+        [gClipImgs removeAllObjects];
     }];
 }
 
@@ -8437,16 +8565,29 @@ static id<IPATweaksAudioSession> IPATweaksAudioSessionShared(void) {
 static void IPATweaksRefreshBackgroundKeepAlive(void);
 static void IPATweaksReadImmortalizerPrefs(void);
 
+// Giá trị Keep-Alive đã áp dụng lần cuối (-1 = chưa áp dụng). Tránh xử lý lại mỗi lần NSUserDefaults thay đổi.
+static volatile int gKALastApplied = -1;
+
+static BOOL IPATweaksKeepAliveReadPref(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    return [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
+}
+
+// Keep-Alive chỉ hoạt động khi ứng dụng đã ở nền (không chạy âm thanh / timer khi đang dùng ứng dụng),
+// không giữ background task quá hạn (nguyên nhân hệ thống giết app sau vài chục giây rồi app bị tải lại).
 @interface IPATweaksBackgroundKeepAliveService : NSObject
 @property (nonatomic, strong) id<IPATweaksAudioPlayer> audioPlayer;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) NSUInteger bgTask;
 @property (nonatomic, assign) BOOL isImmortalized;
+@property (nonatomic, assign) BOOL inBackground;
 @property (atomic, assign) BOOL playbackRunning;
 + (instancetype)sharedInstance;
 - (BOOL)isRunning;
 - (void)applyEnabled:(BOOL)enabled;
 - (void)userDefaultsDidChange:(NSNotification *)n;
+- (void)enterBackgroundKeepAlive;
+- (void)leaveBackgroundKeepAlive;
 - (void)startTimer;
 - (void)stopTimer;
 - (void)timerFired;
@@ -8458,7 +8599,6 @@ static void IPATweaksReadImmortalizerPrefs(void);
 - (void)handleRouteChange:(NSNotification *)n;
 - (void)handleMediaServicesReset:(NSNotification *)n;
 - (void)applicationDidEnterBackground:(NSNotification *)n;
-- (void)applicationWillResignActive:(NSNotification *)n;
 - (void)applicationDidBecomeActive:(NSNotification *)n;
 @end
 
@@ -8476,12 +8616,11 @@ static void IPATweaksReadImmortalizerPrefs(void);
     if (self) {
         _bgTask = UIBackgroundTaskInvalid;
         _isImmortalized = NO;
+        _inBackground = NO;
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserver:self selector:@selector(userDefaultsDidChange:)      name:NSUserDefaultsDidChangeNotification          object:nil];
+        [nc addObserver:self selector:@selector(userDefaultsDidChange:)         name:NSUserDefaultsDidChangeNotification          object:nil];
         [nc addObserver:self selector:@selector(applicationDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
-        [nc addObserver:self selector:@selector(applicationWillResignActive:)   name:UIApplicationWillResignActiveNotification   object:nil];
         [nc addObserver:self selector:@selector(applicationDidBecomeActive:)    name:UIApplicationDidBecomeActiveNotification    object:nil];
-        [nc addObserver:self selector:@selector(applicationDidBecomeActive:)    name:UIApplicationWillEnterForegroundNotification object:nil];
         id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
         [nc addObserver:self selector:@selector(handleAudioInterruption:) name:@"AVAudioSessionInterruptionNotification"           object:session];
         [nc addObserver:self selector:@selector(handleRouteChange:)       name:@"AVAudioSessionRouteChangeNotification"            object:session];
@@ -8509,47 +8648,60 @@ static void IPATweaksReadImmortalizerPrefs(void);
     if (enabled) {
         UIApplication *app = UIApplication.sharedApplication;
         if (!app) return;
-        if (!self.isImmortalized) {
-            self.isImmortalized = YES;
-            [self startTimer];
-            return;
-        }
-        [self beginBackgroundAssertion];
-        if (self.audioPlayer && [self.audioPlayer isPlaying]) return;
-        [self startPlayingSilentAudio];
+        self.isImmortalized = YES;
+        if (app.applicationState == UIApplicationStateBackground) self.inBackground = YES;
+        if (self.inBackground) [self enterBackgroundKeepAlive];
     } else if (self.isImmortalized) {
         self.isImmortalized = NO;
-        [self stopTimer];
+        [self leaveBackgroundKeepAlive];
     }
 }
 
 - (void)userDefaultsDidChange:(NSNotification *)n {
+    // Thông báo này bắn rất thường xuyên (mọi lần ứng dụng ghi NSUserDefaults): chỉ xử lý khi công tắc thật sự đổi.
+    int on = IPATweaksKeepAliveReadPref() ? 1 : 0;
+    if (on == gKALastApplied) return;
     IPATweaksRefreshBackgroundKeepAlive();
 }
 
-- (void)startTimer {
-    [self.timer invalidate];
+- (void)enterBackgroundKeepAlive {
+    if (!self.isImmortalized || !self.inBackground) return;
+    if (!(HostDeclaresAudioRaw() || gBgDeclare)) return;
+    if (self.audioPlayer && [self.audioPlayer isPlaying]) {
+        self.playbackRunning = YES;
+        [self startTimer];
+        return;
+    }
+    // Giữ một background task ngắn chỉ trong lúc khởi động âm thanh, rồi trả lại ngay:
+    // âm thanh nền (nếu được phép) tự giữ ứng dụng sống; nếu không được phép, ứng dụng được tạm dừng
+    // bình thường như khi không tiêm, không bị giết vì giữ task quá hạn.
     [self beginBackgroundAssertion];
-    self.timer = [NSTimer timerWithTimeInterval:0.35 target:self selector:@selector(timerFired) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [self startPlayingSilentAudio];
+    [self startTimer];
+    [self endBackgroundAssertion];
+}
+
+- (void)leaveBackgroundKeepAlive {
+    [self stopTimer];
+    [self stopPlayingSilentAudio];
+    [self endBackgroundAssertion];
+}
+
+- (void)startTimer {
+    if (self.timer) return;
+    NSTimer *t = [NSTimer timerWithTimeInterval:10.0 target:self selector:@selector(timerFired) userInfo:nil repeats:YES];
+    t.tolerance = 2.0;
+    self.timer = t;
+    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }
 
 - (void)stopTimer {
-    [self endBackgroundAssertion];
-    [self stopPlayingSilentAudio];
     [self.timer invalidate];
     self.timer = nil;
 }
 
 - (void)timerFired {
-    if (!self.isImmortalized) return;
-    if (self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) [self beginBackgroundAssertion];
-    id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
-    if (![[session category] isEqualToString:kIPATweaksAVCategoryPlayback]) {
-        [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
-        [session setActive:YES error:nil];
-    }
+    if (!self.isImmortalized || !self.inBackground) { [self stopTimer]; return; }
     if (self.audioPlayer && [self.audioPlayer isPlaying]) {
         self.playbackRunning = YES;
     } else {
@@ -8560,7 +8712,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
 - (void)beginBackgroundAssertion {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return;
-    UIBackgroundTaskIdentifier old = self.bgTask;
+    if (self.bgTask != UIBackgroundTaskInvalid && self.bgTask != 0) return;
     __weak IPATweaksBackgroundKeepAliveService *weakSelf = self;
     __block UIBackgroundTaskIdentifier taskId = UIBackgroundTaskInvalid;
     taskId = [app beginBackgroundTaskWithName:@"imj.keepalive" expirationHandler:^{
@@ -8571,7 +8723,6 @@ static void IPATweaksReadImmortalizerPrefs(void);
         if (t != UIBackgroundTaskInvalid) [UIApplication.sharedApplication endBackgroundTask:t];
     }];
     self.bgTask = taskId;
-    if (old && old != UIBackgroundTaskInvalid && old != taskId) [app endBackgroundTask:old];
 }
 
 - (void)endBackgroundAssertion {
@@ -8907,7 +9058,9 @@ static void IPATweaksReadImmortalizerPrefs(void);
 }
 
 - (void)handleAudioInterruption:(NSNotification *)n {
-    if (!self.isImmortalized) return;
+    if (!self.isImmortalized || !self.inBackground || !self.audioPlayer) return;
+    id t = n.userInfo[@"AVAudioSessionInterruptionTypeKey"];
+    if ([t respondsToSelector:@selector(unsignedIntegerValue)] && [t unsignedIntegerValue] == 1) return;   // bắt đầu bị ngắt: chờ kết thúc
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
     [session setActive:YES error:nil];
@@ -8916,49 +9069,40 @@ static void IPATweaksReadImmortalizerPrefs(void);
 }
 
 - (void)handleRouteChange:(NSNotification *)n {
-    if (!self.isImmortalized) return;
+    if (!self.isImmortalized || !self.inBackground || !self.audioPlayer) return;
+    if ([self.audioPlayer isPlaying]) return;
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
     [session setActive:YES error:nil];
-    if (![self.audioPlayer isPlaying]) [self.audioPlayer play];
+    [self.audioPlayer play];
     self.playbackRunning = [self.audioPlayer isPlaying];
 }
 
 - (void)handleMediaServicesReset:(NSNotification *)n {
-    if (!self.isImmortalized) return;
+    if (!self.isImmortalized || !self.inBackground) return;
     self.audioPlayer = nil;
     [self startPlayingSilentAudio];
 }
 
 - (void)applicationDidEnterBackground:(NSNotification *)n {
+    self.inBackground = YES;
     if (!self.isImmortalized) return;
-    [self beginBackgroundAssertion];
-    id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
-    [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
-    [session setActive:YES error:nil];
-    if (self.audioPlayer && [self.audioPlayer isPlaying]) return;
-    [self startPlayingSilentAudio];
-}
-
-- (void)applicationWillResignActive:(NSNotification *)n {
-    if (!self.isImmortalized) return;
-    [self beginBackgroundAssertion];
-    id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
-    [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
-    [session setActive:YES error:nil];
-    if (self.audioPlayer && [self.audioPlayer isPlaying]) return;
-    [self startPlayingSilentAudio];
+    [self enterBackgroundKeepAlive];
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)n {
-    IPATweaksRefreshBackgroundKeepAlive();
+    self.inBackground = NO;
+    // Quay lại ứng dụng: tắt âm thanh câm + timer, không còn chạy gì trong lúc đang dùng ứng dụng.
+    [self leaveBackgroundKeepAlive];
 }
 
 @end
 
 static void IPATweaksApplyKeepAliveFromPrefs(void) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    BOOL on = [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
+    BOOL on = IPATweaksKeepAliveReadPref();
+    int v = on ? 1 : 0;
+    if (gKALastApplied == v) return;
+    gKALastApplied = v;
     [[IPATweaksBackgroundKeepAliveService sharedInstance] applyEnabled:on];
 }
 
@@ -9027,58 +9171,12 @@ static void IPATweaksBackgroundKeepAliveBootstrap(void) {
 
 
 
-typedef struct { __unsafe_unretained Class cls; SEL sel; IMP orig; } IPATweaksIMHookEntry;
-
-static IMP  gIMOrigAppState, gIMOrigPostName, gIMOrigPost, gIMOrigSetDelegate, gIMOrigWillPresent;
+// Không còn giả trạng thái “đang hoạt động” và không chặn các thông báo / callback vào nền
+// (applicationWillResignActive / DidEnterBackground / scene…). Việc chặn khiến ứng dụng tiếp tục vẽ
+// GPU, chạy vòng lặp và tốn CPU khi đã ở nền → iOS giết tiến trình → mở lại thì ứng dụng bị tải lại.
+static IMP  gIMOrigSetDelegate, gIMOrigWillPresent;
 static BOOL gIMInBackground;
 static BOOL gIMEnabled;
-static NSUInteger gIMSuppressed;
-static NSSet *gIMBgNames;
-static IPATweaksIMHookEntry gIMHooks[32];
-static NSUInteger gIMHookCount;
-
-static BOOL IPATweaksIMIsSuppressedName(NSString *name) {
-    if (!name) return NO;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        gIMBgNames = [[NSSet alloc] initWithObjects:UIApplicationWillResignActiveNotification,
-                                                    UIApplicationDidEnterBackgroundNotification,
-                                                    UISceneWillDeactivateNotification,
-                                                    UISceneDidEnterBackgroundNotification, nil];
-    });
-    return [gIMBgNames containsObject:name];
-}
-
-static void IPATweaksIMTrackState(NSString *name) {
-    if (!name) return;
-    if (name == UIApplicationDidEnterBackgroundNotification || [name isEqualToString:UIApplicationDidEnterBackgroundNotification])
-        gIMInBackground = YES;
-    else if (name == UIApplicationWillEnterForegroundNotification || [name isEqualToString:UIApplicationWillEnterForegroundNotification])
-        gIMInBackground = NO;
-}
-
-static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {
-    if (gIMEnabled) return UIApplicationStateActive;
-    return gIMOrigAppState ? ((NSInteger (*)(id, SEL))gIMOrigAppState)(self, _cmd) : UIApplicationStateActive;
-}
-
-static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {
-    IPATweaksIMTrackState(name);
-    if (gIMEnabled && IPATweaksIMIsSuppressedName(name)) {
-        gIMSuppressed++;
-    } else if (gIMOrigPostName) {
-        ((void (*)(id, SEL, id, id, id))gIMOrigPostName)(self, _cmd, name, obj, ui);
-    }
-}
-
-static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {
-    if (n) IPATweaksIMTrackState(n.name);
-    if (gIMEnabled && n && IPATweaksIMIsSuppressedName(n.name)) {
-        gIMSuppressed++;
-    } else if (gIMOrigPost) {
-        ((void (*)(id, SEL, id))gIMOrigPost)(self, _cmd, n);
-    }
-}
 
 static void IPATweaksIMHook_willPresent(id self, SEL _cmd, id center, id notification, void (^handler)(NSUInteger)) {
     if (gIMEnabled && gIMInBackground == YES) {
@@ -9093,67 +9191,20 @@ static void IPATweaksIMHook_willPresent(id self, SEL _cmd, id center, id notific
 static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {
     if (gIMOrigSetDelegate) ((void (*)(id, SEL, id))gIMOrigSetDelegate)(self, _cmd, delegate);
     if (!delegate) return;
-    Method m = class_getInstanceMethod([delegate class], sel_registerName("userNotificationCenter:willPresentNotification:withCompletionHandler:"));
+    static Class hookedCls;
+    Class dc = [delegate class];
+    if (hookedCls && hookedCls != dc) return;   // chỉ một IMP gốc được lưu: không ghi đè bằng lớp khác (tránh gọi nhầm IMP → crash)
+    Method m = class_getInstanceMethod(dc, sel_registerName("userNotificationCenter:willPresentNotification:withCompletionHandler:"));
     if (!m) return;
     IMP imp = method_getImplementation(m);
     if (imp == (IMP)IPATweaksIMHook_willPresent) return;
+    hookedCls = dc;
     gIMOrigWillPresent = imp;
     method_setImplementation(m, (IMP)IPATweaksIMHook_willPresent);
 }
 
-static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
-    if (gIMEnabled) { gIMSuppressed++; return; }
-    Class cls = object_getClass(self);
-    for (NSUInteger i = 0; i < gIMHookCount; i++) {
-        if (gIMHooks[i].sel == _cmd && (gIMHooks[i].cls == cls || [self isKindOfClass:gIMHooks[i].cls])) {
-            if (gIMHooks[i].orig) ((void (*)(id, SEL, id))gIMHooks[i].orig)(self, _cmd, arg);
-            return;
-        }
-    }
-}
-
-static void IPATweaksIMHookInstanceMethod(id obj, SEL sel) {
-    if (!obj || !sel || gIMHookCount > 0x1f) return;
-    Class cls = object_getClass(obj);
-    if (!cls) return;
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return;
-    IMP imp = method_getImplementation(m);
-    if (imp == (IMP)IPATweaksIMHook_delegateEvent) return;
-    for (NSUInteger i = 0; i < gIMHookCount; i++)
-        if (gIMHooks[i].cls == cls && gIMHooks[i].sel == sel) return;
-    if (!class_addMethod(cls, sel, (IMP)IPATweaksIMHook_delegateEvent, method_getTypeEncoding(m)))
-        method_setImplementation(m, (IMP)IPATweaksIMHook_delegateEvent);
-    gIMHooks[gIMHookCount].cls = cls;
-    gIMHooks[gIMHookCount].sel = sel;
-    gIMHooks[gIMHookCount].orig = imp;
-    gIMHookCount++;
-}
-
-static void IPATweaksIMInstallDelegateHooks(void) {
-    UIApplication *app = UIApplication.sharedApplication;
-    if (!app) return;
-    id del = app.delegate;
-    if (del) {
-        IPATweaksIMHookInstanceMethod(del, sel_registerName("applicationWillResignActive:"));
-        IPATweaksIMHookInstanceMethod(del, sel_registerName("applicationDidEnterBackground:"));
-    }
-    if ([app respondsToSelector:sel_registerName("connectedScenes")]) {
-        for (UIScene *scene in app.connectedScenes) {
-            if ([scene respondsToSelector:sel_registerName("delegate")]) {
-                id sd = scene.delegate;
-                if (sd) {
-                    IPATweaksIMHookInstanceMethod(sd, sel_registerName("sceneWillResignActive:"));
-                    IPATweaksIMHookInstanceMethod(sd, sel_registerName("sceneDidEnterBackground:"));
-                }
-            }
-        }
-    }
-}
-
 static void IPATweaksReadImmortalizerPrefs(void) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    gIMEnabled = [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
+    gIMEnabled = IPATweaksKeepAliveReadPref();
     IPATweaksRefreshBackgroundKeepAlive();
 }
 
@@ -9171,13 +9222,6 @@ static void IPATweaksReplaceMethod(Class c, SEL sel, IMP imp, IMP *orig) {
 static void IPATweaksInstallImmortalizerRuntimeHooks(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        IPATweaksReplaceMethod(objc_getClass("UIApplication"), sel_registerName("applicationState"),
-                               (IMP)IPATweaksIMHook_applicationState, &gIMOrigAppState);
-        Class nc = [NSNotificationCenter class];
-        IPATweaksReplaceMethod(nc, sel_registerName("postNotificationName:object:userInfo:"),
-                               (IMP)IPATweaksIMHook_postNameObjUser, &gIMOrigPostName);
-        IPATweaksReplaceMethod(nc, sel_registerName("postNotification:"),
-                               (IMP)IPATweaksIMHook_postNotification, &gIMOrigPost);
         IPATweaksReplaceMethod(objc_getClass("UNUserNotificationCenter"), sel_registerName("setDelegate:"),
                                (IMP)IPATweaksIMHook_setDelegate, &gIMOrigSetDelegate);
 
@@ -9193,9 +9237,6 @@ static void IPATweaksInstallImmortalizerRuntimeHooks(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IPATweaksPrefsDarwinCallback,
                                         (__bridge CFStringRef)kIPATweaksPrefsNotify, NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000000000ull), dispatch_get_main_queue(), ^{
-            IPATweaksIMInstallDelegateHooks();
-        });
         IPATweaksReadImmortalizerPrefs();
     });
 }
