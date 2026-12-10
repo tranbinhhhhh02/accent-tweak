@@ -5315,21 +5315,26 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     NSNumber *isDir = nil;
     [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
     if (isDir.boolValue) {
-        NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:u includingPropertiesForKeys:nil options:0 errorHandler:nil];
-        for (NSURL *child in en) {
-            @autoreleasepool {
-                NSURL *file = child;
-                NSString *n = child.lastPathComponent;
-                if ([n hasPrefix:@"._"]) continue;
-                // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-                if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"]) {
-                    NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-                    file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:NULL byAccessor:^(NSURL *dir) {
+            NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:dir
+                includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:0 errorHandler:^BOOL(NSURL *url, NSError *err) { return YES; }];
+            for (NSURL *child in en) {
+                @autoreleasepool {
+                    NSURL *file = child;
+                    NSString *n = child.lastPathComponent;
+                    if ([n hasPrefix:@"._"]) continue;
+                    if ([child.pathComponents containsObject:@"__MACOSX"]) continue;
+                    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
+                    if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"]) {
+                        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
+                        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+                    }
+                    if (!AACFontExtOK(file.pathExtension)) continue;
+                    if (AACFontImportFile(file)) (*good)++; else (*bad)++;
                 }
-                if (!AACFontExtOK(file.pathExtension)) continue;
-                if (AACFontImportFile(file)) (*good)++; else (*bad)++;
             }
-        }
+        }];
     } else {
         if (AACFontImportFile(u)) (*good)++; else (*bad)++;
     }
@@ -5343,6 +5348,11 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 @end
 
 @implementation AACFontFamilyVC
+
+- (void)aacCloseSheet {
+    if (self.navigationController.presentingViewController) [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+    else [self.navigationController popViewControllerAnimated:YES];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -5391,7 +5401,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
             AACFontFamilyVC *me = weakSelf;
             if (!me) return;
             AACFontRemoveFamily(me.family, me.installed);
-            [me.navigationController popViewControllerAnimated:YES];
+            [me aacCloseSheet];
         }]];
         [self presentViewController:ac animated:YES completion:nil];
         return;
@@ -5510,7 +5520,16 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     vc.family = (kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row];
     vc.installed = (kind == 1);
     vc.faces = kind == 0 ? self.families[vc.family] : AACInstalledFaces(vc.family);
-    [self.navigationController pushViewController:vc animated:YES];
+    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+        target:vc action:@selector(aacCloseSheet)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sp = nav.sheetPresentationController;
+        sp.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
+        sp.prefersGrabberVisible = YES;
+    }
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
@@ -5545,15 +5564,27 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 }
 
 - (void)pickFolder:(BOOL)folder {
+    UIDocumentPickerViewController *p = nil;
+    if (folder) {
+        // Chọn thư mục: dùng API mới (iOS 14+), nút "Mở" chọn đúng thư mục đang xem.
+        if (@available(iOS 14.0, *)) {
+            Class utCls = NSClassFromString(@"UTType");
+            id ut = [utCls respondsToSelector:@selector(typeWithIdentifier:)] ? [utCls performSelector:@selector(typeWithIdentifier:) withObject:@"public.folder"] : nil;
+            if (ut) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ut]];
+        }
+    }
+    if (!p) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    // "public.item" để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
-    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                       inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+        // "public.item" để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
+        p = [[UIDocumentPickerViewController alloc]
+            initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
+                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
+    }
     p.delegate = self;
-    p.allowsMultipleSelection = YES;
+    // Chọn nhiều + thư mục làm mất nút "Mở" nên chỉ bật cho chọn tệp lẻ.
+    p.allowsMultipleSelection = folder ? NO : YES;
     [self presentViewController:p animated:YES completion:nil];
 }
 
