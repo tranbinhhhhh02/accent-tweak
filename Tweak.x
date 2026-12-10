@@ -3475,7 +3475,7 @@ static BOOL OnAccentKey(CALayer *l) {
     return NO;
 }
 
-static BOOL KbBadName(NSString *cn) {
+__attribute__((unused)) static BOOL KbBadName(NSString *cn) {
     return [cn containsString:@"Candidate"] || [cn containsString:@"Prediction"] ||
            [cn containsString:@"Suggestion"] || [cn containsString:@"Autocorrect"] ||
            [cn containsString:@"QuickType"];
@@ -4030,7 +4030,7 @@ static BOOL InControlKnob(CALayer *l) {
     return NO;
 }
 
-static BOOL GlassName(NSString *cn) {
+__attribute__((unused)) static BOOL GlassName(NSString *cn) {
     return [cn containsString:@"Glass"] || [cn containsString:@"Backdrop"] ||
            [cn containsString:@"Material"] || [cn containsString:@"VisualEffect"] ||
            [cn containsString:@"UISwitch"];
