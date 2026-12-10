@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #import <objc/message.h>
 #include <notify.h>
+#include <os/lock.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach/mach.h>
@@ -38,9 +39,9 @@ static NSString *const kClipImgKey   = @"AccentColorAll_ClipImages";
 static NSString *const kBgDeclareKey = @"AccentColorAll_BgDeclare";
 static NSString *const kHideSBKey    = @"AccentColorAll_HideStatusBar";
 static NSString *const kHideHomeKey  = @"AccentColorAll_HideHomeBar";
-static NSString *const kFontScaleKey = @"AccentColorAll_FontScale";
 static NSString *const kFontOnKey    = @"AccentColorAll_FontEnabled";
 static NSString *const kFontFileKey  = @"AccentColorAll_FontFile";
+static NSString *const kFontScaleKey = @"AccentColorAll_FontScale";
 
 #define KEY(n) static const void *n = &n;
 KEY(kFill) KEY(kOurGR) KEY(kGestureFlag) KEY(kTintVer) KEY(kIconShape) KEY(kMonoBlack)
@@ -50,7 +51,7 @@ KEY(kContentsSrc) KEY(kCtl) KEY(kImgView) KEY(kOwner) KEY(kNoShadow)
 KEY(kStripSrc) KEY(kStripState) KEY(kStripOut)
 KEY(kKbSrc) KEY(kKbImg) KEY(kKbBlue) KEY(kKbTried) KEY(kKbTries)
 KEY(kInkTint) KEY(kInkImg) KEY(kArrowDone) KEY(kAttempts) KEY(kPendShape)
-KEY(kTintWhite) KEY(kGlowPending) KEY(kArrowPending) KEY(kCheckQueued)
+KEY(kTintWhite)
 KEY(kOrigTint) KEY(kInkOrig) KEY(kInkBase) KEY(kInkMode)
 KEY(kNoTouch) KEY(kKbBase) KEY(kKbStyle) KEY(kKbClipBtn) KEY(kKbLogBtn)
 
@@ -105,6 +106,59 @@ static __thread BOOL gTintBypass;
 
 static inline BOOL OnMain(void) { return [NSThread isMainThread]; }
 static inline const CGFloat *AccRGB(void) { return gDark ? gRGBD : gRGBL; }
+
+// ---- Cache cờ theo Class: tránh NSStringFromClass + containsString lặp lại trong các đường nóng (layout/scroll).
+enum { AACCN_KB = 1, AACCN_BAD = 2, AACCN_GLASS = 4, AACCN_SHADOW = 8, AACCN_BACKDROP = 16, AACCN_CONTROL = 32 };
+#define AAC_CN_SLOTS 2048
+typedef struct { __unsafe_unretained Class cls; uint8_t flags; } AACCNSlot;
+static AACCNSlot gCNTable[AAC_CN_SLOTS];
+static int gCNUsed;
+static os_unfair_lock gCNLock = OS_UNFAIR_LOCK_INIT;
+
+static uint8_t AACClassFlagsSlow(Class c) {
+    NSString *cn = NSStringFromClass(c);
+    if (!cn.length) return 0;
+    uint8_t f = 0;
+    if ([cn hasPrefix:@"UIKB"] || [cn containsString:@"Keyboard"] || [cn containsString:@"UIInputWindow"]) f |= AACCN_KB;
+    if ([cn containsString:@"Candidate"] || [cn containsString:@"Prediction"] || [cn containsString:@"Suggestion"] ||
+        [cn containsString:@"Autocorrect"] || [cn containsString:@"QuickType"]) f |= AACCN_BAD;
+    if ([cn containsString:@"Glass"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Material"] ||
+        [cn containsString:@"VisualEffect"] || [cn containsString:@"UISwitch"]) f |= AACCN_GLASS;
+    if ([cn containsString:@"Shadow"]) f |= AACCN_SHADOW;
+    if ([cn containsString:@"Backdrop"] || [cn containsString:@"UISwitch"]) f |= AACCN_BACKDROP;
+    if ([cn containsString:@"UISwitch"] || [cn containsString:@"Slider"]) f |= AACCN_CONTROL;
+    return f;
+}
+
+static uint8_t AACClassFlags(Class c) {
+    if (!c) return 0;
+    uintptr_t h = (uintptr_t)(__bridge void *)c;
+    uint32_t idx = (uint32_t)((h >> 4) * 2654435761u) & (AAC_CN_SLOTS - 1);
+    os_unfair_lock_lock(&gCNLock);
+    for (int i = 0; i < 16; i++) {
+        AACCNSlot *sl = &gCNTable[(idx + (uint32_t)i) & (AAC_CN_SLOTS - 1)];
+        if (sl->cls == c) { uint8_t f = sl->flags; os_unfair_lock_unlock(&gCNLock); return f; }
+        if (!sl->cls) break;
+    }
+    os_unfair_lock_unlock(&gCNLock);
+    uint8_t f = AACClassFlagsSlow(c);
+    os_unfair_lock_lock(&gCNLock);
+    if (gCNUsed < 1500) {
+        for (int i = 0; i < 16; i++) {
+            AACCNSlot *sl = &gCNTable[(idx + (uint32_t)i) & (AAC_CN_SLOTS - 1)];
+            if (sl->cls == c) break;
+            if (!sl->cls) { sl->cls = c; sl->flags = f; gCNUsed++; break; }
+        }
+    }
+    os_unfair_lock_unlock(&gCNLock);
+    return f;
+}
+#define AAC_CLS_KB(c)      ((AACClassFlags(c) & AACCN_KB) != 0)
+#define AAC_CLS_BAD(c)     ((AACClassFlags(c) & AACCN_BAD) != 0)
+#define AAC_CLS_GLASS(c)   ((AACClassFlags(c) & AACCN_GLASS) != 0)
+#define AAC_CLS_SHADOW(c)  ((AACClassFlags(c) & AACCN_SHADOW) != 0)
+#define AAC_CLS_BACKDROP(c)((AACClassFlags(c) & AACCN_BACKDROP) != 0)
+#define AAC_CLS_CONTROL(c) ((AACClassFlags(c) & AACCN_CONTROL) != 0)
 
 static char gSigPath[1024];
 static char gCrumb[160];
@@ -161,17 +215,19 @@ static void ReinstallSignals(void) {
 static void TabBarFix(UITabBar *bar);
 
 static NSString *gFontName;
+
+// Tỉ lệ cỡ chữ (1.0 = mặc định). Chỉ đọc một lần lúc nạp để toàn bộ giao diện nhất quán; đổi bằng thanh kéo trong Cài đặt, áp dụng sau khi mở lại.
 static CGFloat gFontScale = 1.0;
-static __thread BOOL gFontSizing;
-static inline void AACFontSizingLeave(BOOL *previous) { gFontSizing = *previous; }
-#define AAC_FONT_SCOPE BOOL _aacFontPrevious __attribute__((cleanup(AACFontSizingLeave))) = gFontSizing; gFontSizing = YES
-static CGFloat AACFontScaleValue(void) {
-    NSNumber *v = [NSUserDefaults.standardUserDefaults objectForKey:kFontScaleKey];
-    CGFloat x = [v isKindOfClass:NSNumber.class] ? v.doubleValue : 1.0;
-    return isfinite(x) ? MIN(1.30, MAX(0.80, x)) : 1.0;
-}
-static inline CGFloat AACScaledSize(CGFloat size) {
-    return size > 0 && isfinite(size) ? size * gFontScale : size;
+static __thread BOOL gFontInner;
+static inline CGFloat AACScaled(CGFloat sz) { return (gFontScale != 1.0 && sz > 0) ? (CGFloat)(round(sz * gFontScale * 2.0) / 2.0) : sz; }
+static inline void AACFontInnerLeave(BOOL *prev) { gFontInner = *prev; }
+#define AAC_FONT_INNER_SCOPE BOOL _aacFI __attribute__((cleanup(AACFontInnerLeave))) = gFontInner; gFontInner = YES
+
+static void AACFontScaleInit(void) {
+    float v = [NSUserDefaults.standardUserDefaults floatForKey:kFontScaleKey];
+    if (v < 0.5f || v > 2.0f) v = 1.0f;
+    v = roundf(v * 20.0f) / 20.0f;
+    gFontScale = (v > 0.97f && v < 1.03f) ? 1.0 : (CGFloat)v;
 }
 
 typedef CFArrayRef (*AACCTDescFn)(CFURLRef);
@@ -224,11 +280,19 @@ static BOOL AACFontRegister(NSString *path) {
 }
 
 static BOOL AACIconFontName(NSString *n) {
+    if (!n.length) return NO;
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 256; });
+    NSNumber *hit = [cache objectForKey:n];
+    if (hit) return hit.boolValue;
+    BOOL r = NO;
     NSString *l = n.lowercaseString;
     for (NSString *k in @[@"icon", @"symbol", @"glyph", @"emoji", @"dingbat", @"fontawesome", @"awesome", @"materialicons", @"ionicons", @"feather"]) {
-        if ([l containsString:k]) return YES;
+        if ([l containsString:k]) { r = YES; break; }
     }
-    return NO;
+    [cache setObject:@(r) forKey:n];
+    return r;
 }
 
 static UIFont *AACFontMake(CGFloat size) {
@@ -237,7 +301,6 @@ static UIFont *AACFontMake(CGFloat size) {
 }
 
 static void AACFontSetup(void) {
-    gFontScale = AACFontScaleValue();
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (![d boolForKey:kFontOnKey]) return;
     NSString *file = [d stringForKey:kFontFileKey].lastPathComponent;
@@ -263,14 +326,15 @@ static NSDictionary *AACLangEnglish(void) {
     dispatch_once(&once, ^{
         t = @{
         @"Phông chữ": @"Fonts",
+        @"Cỡ chữ": @"Font size",
+        @"Đặt lại": @"Reset",
+        @"Cỡ chữ: kéo thanh để đổi, áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Font size: drag the slider to change it; applies after fully closing and reopening the app.",
         @"Hành vi": @"Behavior",
         @"Bàn phím": @"Keyboard",
         @"Màu nhấn": @"Accent color",
         @"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại. Vuốt trái để xoá.": @"Fonts are saved per app and apply after relaunch. Swipe left to delete.",
         @"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.": @"Dimmed: no action available. B/I/U light up when the selection is formatted. TrollPad moves shortcuts to the suggestion bar.\nEnable either Kayoko or CopyLog; its button sits at the right of the dock.",
         @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
-        @"Cỡ chữ": @"Text size",
-        @"Đóng hẳn và mở lại ứng dụng để áp dụng cỡ chữ.": @"Fully close and reopen the app to apply the text size.",
         @"Nhập phông chữ…": @"Import font…",
         @"Chọn tệp OTF, TTF hoặc TTC trong Tệp": @"Choose an OTF, TTF or TTC file from Files",
         @"Chạy nền (Keep-Alive)": @"Background running (Keep-Alive)",
@@ -3107,20 +3171,13 @@ static void RefreshCache(void) {
     gBgDeclare = [d boolForKey:kBgDeclareKey];
     gHideSB = [d boolForKey:kHideSBKey];
     gHideHome = [d boolForKey:kHideHomeKey];
-    static NSString *lastHex;
-    NSString *hex = CurHex();
-    if (gColor[0] && [lastHex isEqualToString:hex]) {
-        gOn[0] = gMaster;
-        gVersion++;
-        return;
-    }
-    lastHex = [hex copy];
-    UIColor *light = ColorFromHex(hex) ?: ColorFromHex(kDefaultHex);
+    UIColor *light = ColorFromHex(CurHex()) ?: ColorFromHex(kDefaultHex);
     UIColor *dark = DarkVariant(light);
     UIColor *dyn = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         return t.userInterfaceStyle == UIUserInterfaceStyleDark ? dark : light;
     }];
     [gKeep addObject:dyn];
+    if (gKeep.count > 8) [gKeep removeObjectAtIndex:0];
     if (!gCGWhite) gCGWhite = CGColorCreateGenericRGB(1, 1, 1, 1);
     CGFloat a = 1;
     [light getRed:&gRGBL[0] green:&gRGBL[1] blue:&gRGBL[2] alpha:&a];
@@ -3293,8 +3350,18 @@ static UIImage *FlatFinish(CGContextRef ctx, uint8_t *buf, CGFloat scale) {
     return out;
 }
 
+#define AAC_MONO_N 64
+static struct { CGImageRef img; int res; } gMonoRing[AAC_MONO_N];
+static int gMonoNext;
+static os_unfair_lock gMonoLock = OS_UNFAIR_LOCK_INIT;
+
 static int CGImageIsBlackMono(CGImageRef cg) {
     if (!cg) return 0;
+    os_unfair_lock_lock(&gMonoLock);
+    for (int i = 0; i < AAC_MONO_N; i++) {
+        if (gMonoRing[i].img == cg) { int r = gMonoRing[i].res; os_unfair_lock_unlock(&gMonoLock); return r; }
+    }
+    os_unfair_lock_unlock(&gMonoLock);
     if (!RATE_LIMIT(120)) return -1;
     int res = 0;
     enum { N = 24 };
@@ -3316,6 +3383,16 @@ static int CGImageIsBlackMono(CGImageRef cg) {
             if (mxc * 100 > 30 * px[3]) { bad++; break; }
         }
         res = (solid >= 6 && clear >= 1 && bad == 0 && solid * 100 <= N * N * 62) ? 1 : 0;
+        if (CGImageGetWidth(cg) <= 256 && CGImageGetHeight(cg) <= 256) {
+            CGImageRef keep = CGImageRetain(cg);
+            os_unfair_lock_lock(&gMonoLock);
+            CGImageRef old = gMonoRing[gMonoNext].img;
+            gMonoRing[gMonoNext].img = keep;
+            gMonoRing[gMonoNext].res = res;
+            gMonoNext = (gMonoNext + 1) % AAC_MONO_N;
+            os_unfair_lock_unlock(&gMonoLock);
+            if (old) CGImageRelease(old);
+        }
     }
     return res;
 }
@@ -3361,9 +3438,9 @@ static BOOL ViewInKeyboard(UIView *v) {
             if (objc_getAssociatedObject(p, kNoTouch)) return NO;
     }
     UIWindow *w = v.window;
-    if (w && KbName(NSStringFromClass(w.class))) return YES;
+    if (w && AAC_CLS_KB(w.class)) return YES;
     for (int i = 0; i < 10 && v; i++, v = v.superview)
-        if (KbName(NSStringFromClass(v.class))) return YES;
+        if (AAC_CLS_KB(v.class)) return YES;
     return NO;
 }
 
@@ -3371,10 +3448,10 @@ static BOOL IsKeyboardLayer(CALayer *l) {
     BOOL checked = NO;
     for (int i = 0; i < 10 && l; i++, l = l.superlayer) {
         if (gOwnUI > 0 && objc_getAssociatedObject(l, kNoTouch)) return NO;
-        if (KbName(NSStringFromClass(l.class))) return YES;
+        if (AAC_CLS_KB(l.class)) return YES;
         id d = l.delegate;
         if (d) {
-            if (KbName(NSStringFromClass([d class]))) return YES;
+            if (AAC_CLS_KB([d class])) return YES;
             if (!checked && [d isKindOfClass:UIView.class]) {
                 checked = YES;
                 if (ViewInKeyboard((UIView *)d)) return YES;
@@ -3415,7 +3492,7 @@ static BOOL SpaceKeyLabel(UIView *lb) {
     if (!w) return NO;
     UIView *p = lb;
     for (int i = 0; i < 8 && p; i++, p = p.superview)
-        if (KbBadName(NSStringFromClass(p.class))) return NO;
+        if (AAC_CLS_BAD(p.class)) return NO;
     CGSize b = lb.bounds.size;
     CGPoint c = [lb convertPoint:CGPointMake(b.width / 2, b.height / 2) toView:nil];
     c = [w convertPoint:c toCoordinateSpace:UIScreen.mainScreen.coordinateSpace];
@@ -3427,9 +3504,9 @@ static BOOL SpaceKeyLayer(CALayer *l) {
     CGPoint pt = CGPointMake(b.width / 2, b.height / 2);
     CALayer *p = l;
     for (int i = 0; i < 30 && p; i++) {
-        if (KbBadName(NSStringFromClass(p.class))) return NO;
+        if (AAC_CLS_BAD(p.class)) return NO;
         id d = p.delegate;
-        if (d && KbBadName(NSStringFromClass([d class]))) return NO;
+        if (d && AAC_CLS_BAD([d class])) return NO;
         CALayer *sup = p.superlayer;
         if (!sup) break;
         pt = [p convertPoint:pt toLayer:sup];
@@ -3704,8 +3781,7 @@ static void KbImageFix(UIImageView *iv) {
 
 static BOOL NearControl(CALayer *l) {
     for (int i = 0; i < 4 && l; i++, l = l.superlayer) {
-        NSString *cn = NSStringFromClass(l.class);
-        if ([cn containsString:@"UISwitch"] || [cn containsString:@"Slider"]) return YES;
+        if (AAC_CLS_CONTROL(l.class)) return YES;
     }
     return NO;
 }
@@ -3751,9 +3827,9 @@ static BOOL SubtreeAccent(CALayer *l, int depth, int *budget) {
 }
 
 static BOOL ShadowNamed(CALayer *l) {
-    if ([NSStringFromClass(l.class) containsString:@"Shadow"]) return YES;
+    if (AAC_CLS_SHADOW(l.class)) return YES;
     id d = l.delegate;
-    return d && [NSStringFromClass([d class]) containsString:@"Shadow"];
+    return d && AAC_CLS_SHADOW([d class]);
 }
 
 static BOOL ShadowEligible(CALayer *l) {
@@ -3805,16 +3881,11 @@ static void GlowCheck(CALayer *l) {
 static void MarkInk(CALayer *l) {
     if (!l || !OnMain()) return;
     objc_setAssociatedObject(l, kInkTint, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (objc_getAssociatedObject(l, kGlowPending)) return;
-    objc_setAssociatedObject(l, kGlowPending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak CALayer *wl = l;
     double delays[3] = { 0.0, 0.3, 1.0 };
     for (int i = 0; i < 3; i++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CALayer *layer = wl;
-            if (!layer) return;
-            if (i == 2) objc_setAssociatedObject(layer, kGlowPending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            GlowCheck(layer);
+            GlowCheck(wl);
         });
     }
 }
@@ -3968,15 +4039,14 @@ static BOOL GlassName(NSString *cn) {
 static BOOL InGlassLayer(CALayer *l) {
     for (int i = 0; i < 8 && l; i++, l = l.superlayer) {
         if (objc_getAssociatedObject(l, kCtl)) return YES;
-        if (GlassName(NSStringFromClass(l.class))) return YES;
+        if (AAC_CLS_GLASS(l.class)) return YES;
     }
     return NO;
 }
 
 static BOOL InBackdropLayer(CALayer *l) {
     for (int i = 0; i < 3 && l; i++, l = l.superlayer) {
-        NSString *cn = NSStringFromClass(l.class);
-        if ([cn containsString:@"Backdrop"] || [cn containsString:@"UISwitch"]) return YES;
+        if (AAC_CLS_BACKDROP(l.class)) return YES;
     }
     return NO;
 }
@@ -3985,7 +4055,7 @@ static BOOL InControlView(UIView *v) {
     for (int i = 0; i < 6 && v; i++, v = v.superview) {
         if ([v isKindOfClass:UISwitch.class] || [v isKindOfClass:UISlider.class] ||
             [v isKindOfClass:UIVisualEffectView.class]) return YES;
-        if (GlassName(NSStringFromClass(v.class))) return YES;
+        if (AAC_CLS_GLASS(v.class)) return YES;
     }
     return NO;
 }
@@ -4036,8 +4106,6 @@ static void ArrowFixView(UIView *v, int depth) {
 
 static void ArrowFix(CALayer *l) {
     if (!OnMain() || !l) return;
-    if (objc_getAssociatedObject(l, kArrowPending)) return;
-    objc_setAssociatedObject(l, kArrowPending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak CALayer *wl = l;
     void (^work)(void) = ^{
         CALayer *ly = wl;
@@ -4047,12 +4115,7 @@ static void ArrowFix(CALayer *l) {
         if ([d isKindOfClass:UIView.class]) ArrowFixView((UIView *)d, 0);
     };
     dispatch_async(dispatch_get_main_queue(), work);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CALayer *ly = wl;
-        if (!ly) return;
-        objc_setAssociatedObject(ly, kArrowPending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        work();
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), work);
 }
 
 static void TryBlack(CALayer *l) {
@@ -4140,7 +4203,7 @@ static void TryBlackIconShape(CAShapeLayer *sh) {
 
 static NSHashTable *gPend;
 static volatile int32_t gHasPend;
-#define PEND_LOCK @"AACPend"
+static os_unfair_lock gPendLock = OS_UNFAIR_LOCK_INIT;
 
 static void RunCheck(CALayer *l, BOOL shape) {
     if (shape && [l isKindOfClass:CAShapeLayer.class]) {
@@ -4160,28 +4223,30 @@ static BOOL CheckDone(CALayer *l, BOOL shape) {
 }
 
 static void AddPending(CALayer *l, BOOL shape) {
-    @synchronized (PEND_LOCK) {
-        if (!gPend) gPend = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
-        if (gPend.count > 400) return;
-        [gPend addObject:l];
-        gHasPend = 1;
-    }
+    os_unfair_lock_lock(&gPendLock);
+    if (!gPend) gPend = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    if (gPend.count > 400) { os_unfair_lock_unlock(&gPendLock); return; }
+    [gPend addObject:l];
+    gHasPend = 1;
+    os_unfair_lock_unlock(&gPendLock);
     objc_setAssociatedObject(l, kPendShape, @(shape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void PendingRun(CALayer *l) {
     BOOL has;
-    @synchronized (PEND_LOCK) { has = [gPend containsObject:l]; }
+    os_unfair_lock_lock(&gPendLock);
+    has = [gPend containsObject:l];
+    os_unfair_lock_unlock(&gPendLock);
     if (!has) return;
     BOOL shape = [objc_getAssociatedObject(l, kPendShape) boolValue];
     RunCheck(l, shape);
     int n = [objc_getAssociatedObject(l, kAttempts) intValue] + 1;
     objc_setAssociatedObject(l, kAttempts, @(n), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (n >= 8 || CheckDone(l, shape)) {
-        @synchronized (PEND_LOCK) {
-            [gPend removeObject:l];
-            if (!gPend.count) gHasPend = 0;
-        }
+        os_unfair_lock_lock(&gPendLock);
+        [gPend removeObject:l];
+        if (!gPend.count) gHasPend = 0;
+        os_unfair_lock_unlock(&gPendLock);
     }
 }
 
@@ -4193,19 +4258,11 @@ static void ScheduleCheck(CALayer *l, BOOL shape) {
     }
     if (gSafe) return;
     AddPending(l, shape);
-    @synchronized (PEND_LOCK) {
-        if (gPending >= 96 || objc_getAssociatedObject(l, kCheckQueued)) return;
-        objc_setAssociatedObject(l, kCheckQueued, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        ++gPending;
-    }
-    __weak CALayer *weakLayer = l;
+    if (gPending > 96) return;
+    __sync_fetch_and_add(&gPending, 1);
     dispatch_async(dispatch_get_main_queue(), ^{
-        CALayer *layer = weakLayer;
-        @synchronized (PEND_LOCK) {
-            if (layer) objc_setAssociatedObject(layer, kCheckQueued, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            --gPending;
-        }
-        if (layer && gMaster) RunCheck(layer, [objc_getAssociatedObject(layer, kPendShape) boolValue]);
+        RunCheck(l, shape);
+        __sync_fetch_and_sub(&gPending, 1);
     });
 }
 
@@ -4934,7 +4991,9 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { if (s == 5) return AACL(@"Dịch dylib ngoài"); return s == 4 ? nil : (s == 3 ? AACL(@"Phông chữ") : (s == 2 ? AACL(@"Hành vi") : (s == 1 ? AACL(@"Bàn phím") : AACL(@"Màu nhấn")))); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 5) return AACL(@"Tự nhận diện và dịch sang tiếng Việt bằng Google, Yandex hoặc Bing; công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch lưu trên thiết bị và hiển thị ngay. Chữ Latin chỉ được dịch khi chọn dylib cụ thể. Không hỗ trợ chữ dạng ảnh hoặc SwiftUI/Metal. Tắt cần mở lại ứng dụng.");
-    if (s == 3) return AACL(@"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại. Vuốt trái để xoá.");
+    if (s == 3) return [NSString stringWithFormat:@"%@\n%@",
+        AACL(@"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại. Vuốt trái để xoá."),
+        AACL(@"Cỡ chữ: kéo thanh để đổi, áp dụng sau khi đóng hẳn và mở lại ứng dụng.")];
     if (s == 2) return nil;
     return s == 1 ? AACL(@"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.") : nil;
 }
@@ -4958,36 +5017,14 @@ static BOOL HostDeclaresAudioRaw(void) {
             cell.accessoryView = fs;
             return cell;
         }
-        if (ip.row == 1) {
+        if (ip.row == 1) return [self aacFontScaleCell];
+        if (ip.row == 2) {
             UITableViewCell *ic = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
             ic.textLabel.text = AACL(@"Nhập phông chữ…");
             ic.textLabel.textColor = self.view.tintColor;
             ic.detailTextLabel.text = AACL(@"Chọn tệp OTF, TTF hoặc TTC trong Tệp");
             ic.detailTextLabel.textColor = UIColor.secondaryLabelColor;
             return ic;
-        }
-        if (ip.row == 2) {
-            cell.textLabel.text = AACL(@"Cỡ chữ");
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 160, 44)];
-            UILabel *value = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 160, 17)];
-            value.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
-            value.textColor = UIColor.secondaryLabelColor;
-            value.textAlignment = NSTextAlignmentCenter;
-            value.tag = 6171;
-            UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 17, 160, 27)];
-            slider.minimumValue = 80;
-            slider.maximumValue = 130;
-            slider.value = round(AACFontScaleValue() * 100.0);
-            slider.continuous = YES;
-            slider.accessibilityLabel = AACL(@"Cỡ chữ");
-            value.text = [NSString stringWithFormat:@"%.0f%%", slider.value];
-            [slider addTarget:self action:@selector(fontScalePreview:) forControlEvents:UIControlEventValueChanged];
-            [slider addTarget:self action:@selector(fontScaleCommit:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-            [box addSubview:value];
-            [box addSubview:slider];
-            cell.accessoryView = box;
-            return cell;
         }
         UITableViewCell *fc = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         NSUInteger idx = (NSUInteger)(ip.row - 3);
@@ -5090,8 +5127,7 @@ static BOOL HostDeclaresAudioRaw(void) {
         return;
     }
     if (ip.section == 3) {
-        if (ip.row == 1) { [self pickFont]; return; }
-        if (ip.row < 3) return;
+        if (ip.row == 2) { [self pickFont]; return; }
         NSUInteger idx = (NSUInteger)(ip.row - 3);
         if (ip.row >= 3 && idx < self.aacFonts.count) {
             NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -5126,30 +5162,87 @@ static BOOL HostDeclaresAudioRaw(void) {
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
 }
 
+- (UITableViewCell *)aacFontScaleCell {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    float cur = [NSUserDefaults.standardUserDefaults floatForKey:kFontScaleKey];
+    if (cur < 0.6f || cur > 1.6f) cur = 1.0f;
+
+    UILabel *title = [UILabel new];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = AACL(@"Cỡ chữ");
+    UILabel *val = [UILabel new];
+    val.translatesAutoresizingMaskIntoConstraints = NO;
+    val.tag = 7312;
+    val.textColor = UIColor.secondaryLabelColor;
+    val.text = [NSString stringWithFormat:@"%d%%", (int)lroundf(cur * 100.0f)];
+    UIButton *rb = [UIButton buttonWithType:UIButtonTypeSystem];
+    rb.translatesAutoresizingMaskIntoConstraints = NO;
+    [rb setTitle:AACL(@"Đặt lại") forState:UIControlStateNormal];
+    [rb addTarget:self action:@selector(aacFontScaleReset:) forControlEvents:UIControlEventTouchUpInside];
+    UISlider *sl = [UISlider new];
+    sl.translatesAutoresizingMaskIntoConstraints = NO;
+    sl.tag = 7311;
+    sl.minimumValue = 0.6f;
+    sl.maximumValue = 1.6f;
+    sl.value = cur;
+    [sl addTarget:self action:@selector(aacFontScaleChanging:) forControlEvents:UIControlEventValueChanged];
+    [sl addTarget:self action:@selector(aacFontScaleCommit:)
+ forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+
+    UIView *cv = c.contentView;
+    [cv addSubview:title];
+    [cv addSubview:val];
+    [cv addSubview:rb];
+    [cv addSubview:sl];
+    UILayoutGuide *g = cv.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [title.topAnchor constraintEqualToAnchor:cv.topAnchor constant:10],
+        [rb.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [rb.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+        [val.trailingAnchor constraintEqualToAnchor:rb.leadingAnchor constant:-8],
+        [val.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+        [sl.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [sl.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [sl.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8],
+        [sl.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-10],
+    ]];
+    return c;
+}
+
+- (float)aacSnapScale:(float)v {
+    v = roundf(v * 20.0f) / 20.0f;
+    if (v < 0.6f) v = 0.6f;
+    if (v > 1.6f) v = 1.6f;
+    return v;
+}
+
+- (void)aacFontScaleChanging:(UISlider *)sl {
+    float v = [self aacSnapScale:sl.value];
+    UIView *l = [sl.superview viewWithTag:7312];
+    if ([l isKindOfClass:UILabel.class]) ((UILabel *)l).text = [NSString stringWithFormat:@"%d%%", (int)lroundf(v * 100.0f)];
+}
+
+- (void)aacFontScaleCommit:(UISlider *)sl {
+    float v = [self aacSnapScale:sl.value];
+    sl.value = v;
+    [self aacFontScaleChanging:sl];
+    [NSUserDefaults.standardUserDefaults setFloat:v forKey:kFontScaleKey];
+}
+
+- (void)aacFontScaleReset:(UIButton *)b {
+    [NSUserDefaults.standardUserDefaults setFloat:1.0f forKey:kFontScaleKey];
+    UIView *sv = [b.superview viewWithTag:7311];
+    if ([sv isKindOfClass:UISlider.class]) {
+        ((UISlider *)sv).value = 1.0f;
+        [self aacFontScaleChanging:(UISlider *)sv];
+    }
+}
+
 - (void)fontNotice {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
         message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)fontScalePreview:(UISlider *)slider {
-    NSInteger percent = (NSInteger)lroundf(slider.value / 5.0f) * 5;
-    UILabel *label = (UILabel *)[slider.superview viewWithTag:6171];
-    label.text = [NSString stringWithFormat:@"%ld%%", (long)percent];
-    slider.accessibilityValue = label.text;
-    // Persist only the small setting, not a traversal or a layout refresh.
-    CGFloat scale = percent / 100.0;
-    if (fabs(AACFontScaleValue() - scale) > 0.001)
-        [NSUserDefaults.standardUserDefaults setDouble:scale forKey:kFontScaleKey];
-}
-
-- (void)fontScaleCommit:(UISlider *)slider {
-    slider.value = roundf(slider.value / 5.0f) * 5.0f;
-    [self fontScalePreview:slider];
-    if (fabs(AACFontScaleValue() - gFontScale) < 0.001) return;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
-        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng cỡ chữ.") preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -6139,51 +6232,53 @@ static void Setup(UIWindow *w) {
 
 %hook UIFont
 + (UIFont *)fontWithName:(NSString *)name size:(CGFloat)size {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    if (!name.length || AACIconFontName(name)) return %orig;
-    AAC_FONT_SCOPE;
-    CGFloat scaled = AACScaledSize(size);
-    if (gFontName && ![name isEqualToString:gFontName]) {
-        UIFont *f = %orig(gFontName, scaled);
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    BOOL icon = name.length ? AACIconFontName(name) : YES;
+    CGFloat ns = icon ? size : AACScaled(size);
+    AAC_FONT_INNER_SCOPE;
+    if (gFontName && name.length && !icon && ![name isEqualToString:gFontName]) {
+        UIFont *f = %orig(gFontName, ns);
         if (f) return f;
     }
-    return %orig(name, scaled);
+    return %orig(name, ns);
 }
 + (UIFont *)systemFontOfSize:(CGFloat)size {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    AAC_FONT_SCOPE;
-    CGFloat scaled = AACScaledSize(size);
-    UIFont *f = AACFontMake(scaled);
-    return f ?: %orig(scaled);
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    UIFont *f = AACFontMake(ns);
+    return f ?: %orig(ns);
 }
 + (UIFont *)systemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    AAC_FONT_SCOPE;
-    CGFloat scaled = AACScaledSize(size);
-    UIFont *f = AACFontMake(scaled);
-    return f ?: %orig(scaled, weight);
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    UIFont *f = AACFontMake(ns);
+    return f ?: %orig(ns, weight);
 }
 + (UIFont *)boldSystemFontOfSize:(CGFloat)size {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    AAC_FONT_SCOPE;
-    CGFloat scaled = AACScaledSize(size);
-    UIFont *f = AACFontMake(scaled);
-    return f ?: %orig(scaled);
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    UIFont *f = AACFontMake(ns);
+    return f ?: %orig(ns);
 }
 + (UIFont *)italicSystemFontOfSize:(CGFloat)size {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    AAC_FONT_SCOPE;
-    CGFloat scaled = AACScaledSize(size);
-    UIFont *f = AACFontMake(scaled);
-    return f ?: %orig(scaled);
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    UIFont *f = AACFontMake(ns);
+    return f ?: %orig(ns);
 }
 + (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style {
-    if (gFontSizing || (!gFontName && gFontScale == 1.0)) return %orig;
-    AAC_FONT_SCOPE;
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
     UIFont *o = %orig;
-    CGFloat size = AACScaledSize(o.pointSize);
-    UIFont *f = AACFontMake(size);
-    return f ?: (gFontScale == 1.0 ? o : ([o fontWithSize:size] ?: o));
+    if (!o) return o;
+    CGFloat ns = AACScaled(o.pointSize);
+    UIFont *f = AACFontMake(ns);
+    if (f) return f;
+    return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
 %end
 
@@ -6244,7 +6339,7 @@ static void Setup(UIWindow *w) {
             }
         }
         %orig;
-        if (kbSize) {
+        if (kbSize && !self.superlayer) {
             __weak CALayer *wl = self;
             dispatch_async(dispatch_get_main_queue(), ^{ KbLate(wl); });
         }
@@ -7239,11 +7334,9 @@ static void KbBarUpdateStates(void);
 static void KbTimerStart(void) {
     if (gKbTimer || !gKbBarOn) return;
     gKbTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
         KbPbRefresh(NO);
         KbBarUpdateStates();
     }];
-    gKbTimer.tolerance = 0.1;
     [NSRunLoop.mainRunLoop addTimer:gKbTimer forMode:NSRunLoopCommonModes];
 }
 
@@ -8505,10 +8598,7 @@ static void KbInstallObservers(void) {
         KbBarUpdateStatesSoon();
     }];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mq usingBlock:^(NSNotification *n) {
-        if (gKbBarOn && !CGRectIsEmpty(gKbEnd)) {
-            KbPbRefresh(YES);
-            KbBarUpdateStatesSoon();
-        }
+        KbPbRefresh(YES);
     }];
 }
 
@@ -8549,6 +8639,7 @@ static id<IPATweaksAudioSession> IPATweaksAudioSessionShared(void) {
 
 static void IPATweaksRefreshBackgroundKeepAlive(void);
 static void IPATweaksReadImmortalizerPrefs(void);
+static NSInteger IPATweaksRealAppState(void);
 
 @interface IPATweaksBackgroundKeepAliveService : NSObject
 @property (nonatomic, strong) id<IPATweaksAudioPlayer> audioPlayer;
@@ -8563,6 +8654,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
 - (void)startTimer;
 - (void)stopTimer;
 - (void)timerFired;
+- (BOOL)canHoldTask;
 - (void)beginBackgroundAssertion;
 - (void)endBackgroundAssertion;
 - (void)startPlayingSilentAudio;
@@ -8627,7 +8719,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
             [self startTimer];
             return;
         }
-        [self beginBackgroundAssertion];
+        if (self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) [self beginBackgroundAssertion];
         if (self.audioPlayer && [self.audioPlayer isPlaying]) return;
         [self startPlayingSilentAudio];
     } else if (self.isImmortalized) {
@@ -8637,13 +8729,17 @@ static void IPATweaksReadImmortalizerPrefs(void);
 }
 
 - (void)userDefaultsDidChange:(NSNotification *)n {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL on = [d boolForKey:kKeepAliveKey] ?: [d boolForKey:kIPATweaksImmortalizerAltKey];
+    if (on == self.isImmortalized) return;
     IPATweaksRefreshBackgroundKeepAlive();
 }
 
 - (void)startTimer {
     [self.timer invalidate];
     [self beginBackgroundAssertion];
-    self.timer = [NSTimer timerWithTimeInterval:0.35 target:self selector:@selector(timerFired) userInfo:nil repeats:YES];
+    self.timer = [NSTimer timerWithTimeInterval:1.5 target:self selector:@selector(timerFired) userInfo:nil repeats:YES];
+    self.timer.tolerance = 0.5;
     [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [self startPlayingSilentAudio];
 }
@@ -8657,7 +8753,7 @@ static void IPATweaksReadImmortalizerPrefs(void);
 
 - (void)timerFired {
     if (!self.isImmortalized) return;
-    if (self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) [self beginBackgroundAssertion];
+    if ((self.bgTask == UIBackgroundTaskInvalid || self.bgTask == 0) && [self canHoldTask]) [self beginBackgroundAssertion];
     id<IPATweaksAudioSession> session = IPATweaksAudioSessionShared();
     if (![[session category] isEqualToString:kIPATweaksAVCategoryPlayback]) {
         [session setCategory:kIPATweaksAVCategoryPlayback withOptions:1 error:nil];
@@ -8670,9 +8766,20 @@ static void IPATweaksReadImmortalizerPrefs(void);
     }
 }
 
+- (BOOL)canHoldTask {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!app) return NO;
+    if (IPATweaksRealAppState() != UIApplicationStateBackground) return YES;
+    // Đã ở nền: nếu hệ thống không còn cấp thêm thời gian (không có nền âm thanh thật) thì để app tạm ngủ bình thường,
+    // không xin task mới liên tục (xin liên tục khi đã hết giờ khiến hệ thống kết thúc tiến trình -> app mở lại từ đầu).
+    return app.backgroundTimeRemaining > 6.0;
+}
+
 - (void)beginBackgroundAssertion {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return;
+    if (self.bgTask != UIBackgroundTaskInvalid && self.bgTask != 0) return;
+    if (![self canHoldTask]) return;
     UIBackgroundTaskIdentifier old = self.bgTask;
     __weak IPATweaksBackgroundKeepAliveService *weakSelf = self;
     __block UIBackgroundTaskIdentifier taskId = UIBackgroundTaskInvalid;
@@ -9150,8 +9257,23 @@ static NSSet *gIMBgNames;
 static IPATweaksIMHookEntry gIMHooks[32];
 static NSUInteger gIMHookCount;
 
+static NSInteger IPATweaksRealAppState(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!app) return UIApplicationStateActive;
+    if (gIMOrigAppState) return ((NSInteger (*)(id, SEL))gIMOrigAppState)(app, @selector(applicationState));
+    return (NSInteger)app.applicationState;
+}
+
+// Dọn cache của tweak khi vào nền / thiếu bộ nhớ để tiến trình nhẹ hơn, đỡ bị hệ thống thu hồi khi đang ngủ.
+static void AACTrimMemory(void) {
+    @try {
+        [gKbCache removeAllObjects];
+        [gClipImgs removeAllObjects];
+    } @catch (__unused id x) {}
+}
+
 static BOOL IPATweaksIMIsSuppressedName(NSString *name) {
-    if (!name) return NO;
+    if (!name || name.length < 12 || [name characterAtIndex:0] != 'U') return NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gIMBgNames = [[NSSet alloc] initWithObjects:UIApplicationWillResignActiveNotification,
@@ -9163,10 +9285,11 @@ static BOOL IPATweaksIMIsSuppressedName(NSString *name) {
 }
 
 static void IPATweaksIMTrackState(NSString *name) {
-    if (!name) return;
-    if (name == UIApplicationDidEnterBackgroundNotification || [name isEqualToString:UIApplicationDidEnterBackgroundNotification])
+    if (!name || name.length < 12 || [name characterAtIndex:0] != 'U') return;
+    if (name == UIApplicationDidEnterBackgroundNotification || [name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
+        if (!gIMInBackground) dispatch_async(dispatch_get_main_queue(), ^{ AACTrimMemory(); });
         gIMInBackground = YES;
-    else if (name == UIApplicationWillEnterForegroundNotification || [name isEqualToString:UIApplicationWillEnterForegroundNotification])
+    } else if (name == UIApplicationWillEnterForegroundNotification || [name isEqualToString:UIApplicationWillEnterForegroundNotification])
         gIMInBackground = NO;
 }
 
@@ -9556,10 +9679,13 @@ static void NotifyPrevCrash(int attempt) {
         InstallDockBar();
         @try { AACExtInit(); } @catch (__unused id x) {}
         if (!gSafe) AACFontSetup();
+        AACFontScaleInit();
         AACInstallForceSuggest();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
         KbInstallObservers();
+        (void)[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil
+                                                          usingBlock:^(NSNotification *n) { AACTrimMemory(); }];
         dispatch_async(dispatch_get_main_queue(), ^{ @try { AACApplySystemBars(); } @catch (__unused id x) {} });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             @try { AACApplySystemBars(); } @catch (__unused id x) {}
