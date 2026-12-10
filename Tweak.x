@@ -108,7 +108,8 @@ static __thread BOOL gTintBypass;
 static inline BOOL OnMain(void) { return [NSThread isMainThread]; }
 static inline const CGFloat *AccRGB(void) { return gDark ? gRGBD : gRGBL; }
 
-// ---- Thanh trượt cỡ chữ: viên kéo kính to, thanh mảnh, chấm nhỏ dưới thanh đánh dấu 100%, hít vào mốc + rung nhẹ.
+// ---- Thanh trượt cỡ chữ: nhả tay = viên trắng nhỏ; chạm vào = viên kính tối to bung ra (lò xo).
+// Có chấm nhỏ dưới thanh đánh dấu 100%, kéo gần mốc thì khựng lại kèm rung nhẹ.
 static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
@@ -118,47 +119,59 @@ static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
     }];
 }
 
-static UIImage *AACGlassThumb(BOOL dark) {
-    const CGSize canvas = CGSizeMake(62, 44);
-    const CGRect body = CGRectMake(4, 3, 54, 36);
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:canvas format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-        CGContextRef g = rc.CGContext;
-        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:17];
-        UIColor *base = dark ? [UIColor colorWithRed:0.17 green:0.17 blue:0.19 alpha:0.97]
-                             : [UIColor colorWithRed:0.98 green:0.98 blue:0.99 alpha:0.98];
-        CGContextSaveGState(g);
-        CGContextSetShadowWithColor(g, CGSizeMake(0, 2), 5, [UIColor colorWithWhite:0 alpha:dark ? 0.55 : 0.28].CGColor);
-        [base setFill];
-        [path fill];
-        CGContextRestoreGState(g);
-        CGContextSaveGState(g);
-        [path addClip];
-        CGFloat comps[8] = { 1,1,1, dark ? 0.20 : 0.55,   1,1,1, 0.0 };
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-        CGContextDrawLinearGradient(g, gr, CGPointMake(0, body.origin.y), CGPointMake(0, body.origin.y + body.size.height * 0.55), 0);
-        CGGradientRelease(gr);
-        CGColorSpaceRelease(cs);
-        CGContextRestoreGState(g);
-        UIBezierPath *edge = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(body, 0.5, 0.5) cornerRadius:16.5];
-        edge.lineWidth = 1.0;
-        [[UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.28 : 0.14] setStroke];
-        [edge stroke];
-    }];
-}
+@interface AACGradView : UIView
+@end
+@implementation AACGradView
++ (Class)layerClass { return CAGradientLayer.class; }
+@end
+
+#define AAC_THUMB_IDLE   CGSizeMake(38, 24)
+#define AAC_THUMB_GLASS  CGSizeMake(60, 37)
 
 @interface AACScaleSlider : UISlider
 @property (nonatomic, strong) UIView *aacDot;
+@property (nonatomic, strong) UIView *aacThumb;
+@property (nonatomic, strong) AACGradView *aacShine;
 @property (nonatomic, assign) BOOL aacInZone;
+@property (nonatomic, assign) BOOL aacPressed;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *aacHaptic;
 @property (nonatomic, assign) NSInteger aacStyle;
 @property (nonatomic, weak) UIColor *aacAccent;
 @end
 @implementation AACScaleSlider
+- (BOOL)aacIsDark { return self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight; }
+
+- (void)aacApplyPressed:(BOOL)p animated:(BOOL)anim {
+    if (!self.aacThumb) return;
+    BOOL dark = [self aacIsDark];
+    CGSize sz = p ? AAC_THUMB_GLASS : AAC_THUMB_IDLE;
+    CGFloat r = p ? 17 : 12;
+    UIColor *fill = p ? (dark ? [UIColor colorWithRed:0.14 green:0.14 blue:0.16 alpha:0.55] : [UIColor colorWithWhite:1 alpha:0.5])
+                      : UIColor.whiteColor;
+    UIView *th = self.aacThumb;
+    AACGradView *sh = self.aacShine;
+    void (^apply)(void) = ^{
+        th.bounds = CGRectMake(0, 0, sz.width, sz.height);
+        th.layer.cornerRadius = r;
+        th.backgroundColor = fill;
+        sh.layer.cornerRadius = r;
+        sh.alpha = p ? 1.0 : 0.0;
+    };
+    if (!anim) { apply(); return; }
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.58 initialSpringVelocity:0.6
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:apply completion:nil];
+}
+
+- (void)aacPlaceThumb {
+    if (!self.aacThumb) return;
+    CGRect tr = [self trackRectForBounds:self.bounds];
+    CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:self.value];
+    self.aacThumb.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr));
+}
+
 - (void)aacRebuildLook {
-    BOOL dark = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+    BOOL dark = [self aacIsDark];
     UIColor *acc = gColor[AACFill] ?: [UIColor colorWithRed:(CGFloat)(0xB8 / 255.0) green:(CGFloat)(0xA8 / 255.0) blue:1.0 alpha:1.0];
     UIColor *accR = [acc resolvedColorWithTraitCollection:self.traitCollection];
     UIColor *maxC = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.17 : 0.12];
@@ -166,28 +179,83 @@ static UIImage *AACGlassThumb(BOOL dark) {
     UIEdgeInsets caps = UIEdgeInsetsMake(0, 3, 0, 3);
     [self setMinimumTrackImage:[AACPillImage(ts, 3, accR) resizableImageWithCapInsets:caps] forState:UIControlStateNormal];
     [self setMaximumTrackImage:[AACPillImage(ts, 3, maxC) resizableImageWithCapInsets:caps] forState:UIControlStateNormal];
-    UIImage *th = AACGlassThumb(dark);
-    [self setThumbImage:th forState:UIControlStateNormal];
-    [self setThumbImage:th forState:UIControlStateHighlighted];
+    // Viên kéo thật là aacThumb; viên mặc định của UISlider để trong suốt (chỉ giữ kích thước để căn vị trí).
+    UIImage *clear = AACPillImage(AAC_THUMB_IDLE, 12, UIColor.clearColor);
+    [self setThumbImage:clear forState:UIControlStateNormal];
+    [self setThumbImage:clear forState:UIControlStateHighlighted];
     self.aacStyle = (NSInteger)self.traitCollection.userInterfaceStyle;
     self.aacAccent = gColor[AACFill];
+    [self aacApplyPressed:self.aacPressed animated:NO];
 }
+
 - (void)layoutSubviews {
     if (!self.aacDot || self.aacStyle != (NSInteger)self.traitCollection.userInterfaceStyle || self.aacAccent != gColor[AACFill]) {
         [self aacRebuildLook];
     }
     [super layoutSubviews];
     if (!self.aacDot) {
-        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 4, 4)];
+        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 3, 3)];
         d.userInteractionEnabled = NO;
-        d.layer.cornerRadius = 2;
-        d.backgroundColor = [UIColor.secondaryLabelColor colorWithAlphaComponent:0.9];
+        d.layer.cornerRadius = 1.5;
+        d.backgroundColor = [UIColor.secondaryLabelColor colorWithAlphaComponent:0.85];
         [self insertSubview:d atIndex:0];
         self.aacDot = d;
+
+        UIView *t = [[UIView alloc] initWithFrame:CGRectMake(0, 0, AAC_THUMB_IDLE.width, AAC_THUMB_IDLE.height)];
+        t.userInteractionEnabled = NO;
+        t.backgroundColor = UIColor.whiteColor;
+        t.layer.cornerRadius = 12;
+        t.layer.shadowColor = UIColor.blackColor.CGColor;
+        t.layer.shadowOpacity = 0.22;
+        t.layer.shadowRadius = 4;
+        t.layer.shadowOffset = CGSizeMake(0, 2);
+        AACGradView *sh = [[AACGradView alloc] initWithFrame:t.bounds];
+        sh.userInteractionEnabled = NO;
+        sh.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        sh.alpha = 0;
+        CAGradientLayer *gl = (CAGradientLayer *)sh.layer;
+        gl.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.28].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.04].CGColor ];
+        gl.startPoint = CGPointMake(0.5, 0);
+        gl.endPoint = CGPointMake(0.5, 1);
+        gl.cornerRadius = 12;
+        gl.borderWidth = 1.0;
+        gl.borderColor = [UIColor colorWithWhite:1 alpha:0.30].CGColor;
+        [t addSubview:sh];
+        [self addSubview:t];
+        self.aacThumb = t;
+        self.aacShine = sh;
+        [self aacApplyPressed:self.aacPressed animated:NO];
     }
     CGRect tr = [self trackRectForBounds:self.bounds];
     CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:1.0f];
-    self.aacDot.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr) + 8.5);
+    self.aacDot.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr) + 7.5);
+    [self aacPlaceThumb];
+}
+
+- (void)setValue:(float)v { [super setValue:v]; [self aacPlaceThumb]; }
+- (void)setValue:(float)v animated:(BOOL)a { [super setValue:v animated:a]; [self aacPlaceThumb]; }
+
+- (BOOL)beginTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    BOOL r = [super beginTrackingWithTouch:t withEvent:e];
+    if (r) { self.aacPressed = YES; [self aacApplyPressed:YES animated:YES]; }
+    return r;
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    BOOL r = [super continueTrackingWithTouch:t withEvent:e];
+    [self aacPlaceThumb];
+    return r;
+}
+- (void)endTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    [super endTrackingWithTouch:t withEvent:e];
+    self.aacPressed = NO;
+    [self aacApplyPressed:NO animated:YES];
+    [self aacPlaceThumb];
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)e {
+    [super cancelTrackingWithEvent:e];
+    self.aacPressed = NO;
+    [self aacApplyPressed:NO animated:YES];
+    [self aacPlaceThumb];
 }
 @end
 
