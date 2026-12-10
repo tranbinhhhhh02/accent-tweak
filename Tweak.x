@@ -66,6 +66,34 @@ KEY(kNoTouch) KEY(kKbBase) KEY(kKbStyle) KEY(kKbClipBtn) KEY(kKbLogBtn)
 @implementation AACWeak
 @end
 
+// Thanh trượt cỡ chữ: có chấm đánh dấu mốc 100%, hít vào mốc khi kéo gần tới (kèm rung nhẹ).
+@interface AACScaleSlider : UISlider
+@property (nonatomic, strong) UIView *aacDot;
+@property (nonatomic, assign) BOOL aacInZone;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *aacHaptic;
+@end
+@implementation AACScaleSlider
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!self.aacDot) {
+        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 5, 5)];
+        d.userInteractionEnabled = NO;
+        d.layer.cornerRadius = 2.5;
+        d.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.55];
+        [self addSubview:d];
+        self.aacDot = d;
+    }
+    CGRect tr = [self trackRectForBounds:self.bounds];
+    CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:1.0f];
+    self.aacDot.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr));
+    self.aacDot.hidden = fabsf(self.value - 1.0f) < 0.05f;
+}
+- (void)setValue:(float)value animated:(BOOL)animated {
+    [super setValue:value animated:animated];
+    self.aacDot.hidden = fabsf(value - 1.0f) < 0.05f;
+}
+@end
+
 static BOOL        gMaster = YES;
 static BOOL        gOn[AACCount];
 static UIColor    *gColor[AACCount];
@@ -226,8 +254,8 @@ static inline void AACFontInnerLeave(BOOL *prev) { gFontInner = *prev; }
 static void AACFontScaleInit(void) {
     float v = [NSUserDefaults.standardUserDefaults floatForKey:kFontScaleKey];
     if (v < 0.5f || v > 2.0f) v = 1.0f;
-    v = roundf(v * 20.0f) / 20.0f;
-    gFontScale = (v > 0.97f && v < 1.03f) ? 1.0 : (CGFloat)v;
+    v = roundf(v * 100.0f) / 100.0f;
+    gFontScale = (fabsf(v - 1.0f) <= 0.04f) ? 1.0 : (CGFloat)v;
 }
 
 typedef CFArrayRef (*AACCTDescFn)(CFURLRef);
@@ -5180,7 +5208,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     rb.translatesAutoresizingMaskIntoConstraints = NO;
     [rb setTitle:AACL(@"Đặt lại") forState:UIControlStateNormal];
     [rb addTarget:self action:@selector(aacFontScaleReset:) forControlEvents:UIControlEventTouchUpInside];
-    UISlider *sl = [UISlider new];
+    AACScaleSlider *sl = [AACScaleSlider new];
     sl.translatesAutoresizingMaskIntoConstraints = NO;
     sl.tag = 7311;
     sl.minimumValue = 0.6f;
@@ -5212,7 +5240,8 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (float)aacSnapScale:(float)v {
-    v = roundf(v * 20.0f) / 20.0f;
+    v = roundf(v * 100.0f) / 100.0f;
+    if (fabsf(v - 1.0f) <= 0.04f) v = 1.0f;
     if (v < 0.6f) v = 0.6f;
     if (v > 1.6f) v = 1.6f;
     return v;
@@ -5220,6 +5249,18 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 - (void)aacFontScaleChanging:(UISlider *)sl {
     float v = [self aacSnapScale:sl.value];
+    if ([sl isKindOfClass:AACScaleSlider.class]) {
+        AACScaleSlider *as = (AACScaleSlider *)sl;
+        BOOL zone = (v == 1.0f);
+        if (zone != as.aacInZone) {
+            as.aacInZone = zone;
+            if (zone) {
+                if (!as.aacHaptic) as.aacHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+                [as.aacHaptic impactOccurred];
+            }
+        }
+        if (zone && sl.value != 1.0f) sl.value = 1.0f;
+    }
     UIView *l = [sl.superview viewWithTag:7312];
     if ([l isKindOfClass:UILabel.class]) ((UILabel *)l).text = [NSString stringWithFormat:@"%d%%", (int)lroundf(v * 100.0f)];
 }
