@@ -5565,23 +5565,17 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
-    // Chọn thư mục theo kiểu "nhập bản sao": hệ thống chép cả thư mục vào vùng tạm của ứng dụng,
-    // không cần quyền truy cập tại chỗ (nút "Mở" trên ứng dụng cài ngoài App Store thường không phản hồi).
-    if (@available(iOS 14.0, *)) {
-        Class utCls = NSClassFromString(@"UTType");
-        id ut = [utCls respondsToSelector:@selector(typeWithIdentifier:)]
-            ? [utCls performSelector:@selector(typeWithIdentifier:) withObject:folder ? @"public.folder" : @"public.item"] : nil;
-        if (ut) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ut] asCopy:YES];
-    }
-    if (!p) {
+    @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        // "public.item" để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
+        // Thư mục: chế độ Open + public.folder, chọn một thư mục bằng nút "Mở" (không dùng asCopy vì thư mục sẽ làm crash).
+        // Tệp lẻ: chế độ Import + public.item để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
         p = [[UIDocumentPickerViewController alloc]
             initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                           inMode:UIDocumentPickerModeImport];
+                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
-    }
+    } @catch (__unused NSException *e) { p = nil; }
+    if (!p) return;
     p.delegate = self;
     // Chọn nhiều + thư mục làm mất nút "Mở" nên chỉ bật cho chọn tệp lẻ.
     p.allowsMultipleSelection = folder ? NO : YES;
@@ -5589,6 +5583,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (controller.presentingViewController) [controller dismissViewControllerAnimated:YES completion:nil];
     self.busy = YES;
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     [spin startAnimating];
