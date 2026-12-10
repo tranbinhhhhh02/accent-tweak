@@ -139,6 +139,11 @@ static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
 @property (nonatomic, weak) UIColor *aacAccent;
 @end
 @implementation AACScaleSlider
+- (BOOL)aacNative {
+    static BOOL n; static dispatch_once_t once;
+    dispatch_once(&once, ^{ n = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}]; });
+    return n;
+}
 - (BOOL)aacIsDark { return self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight; }
 
 - (void)aacApplyPressed:(BOOL)p animated:(BOOL)anim {
@@ -174,6 +179,13 @@ static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
     BOOL dark = [self aacIsDark];
     UIColor *acc = gColor[AACFill] ?: [UIColor colorWithRed:(CGFloat)(0xB8 / 255.0) green:(CGFloat)(0xA8 / 255.0) blue:1.0 alpha:1.0];
     UIColor *accR = [acc resolvedColorWithTraitCollection:self.traitCollection];
+    if ([self aacNative]) {
+        // iOS 26+: giữ nguyên viên kéo Liquid Glass có sẵn của UISlider (trắng khi nghỉ, kính khi chạm), chỉ đổi màu thanh.
+        self.minimumTrackTintColor = accR;
+        self.aacStyle = (NSInteger)self.traitCollection.userInterfaceStyle;
+        self.aacAccent = gColor[AACFill];
+        return;
+    }
     UIColor *maxC = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.17 : 0.12];
     const CGSize ts = CGSizeMake(7, 6);
     UIEdgeInsets caps = UIEdgeInsetsMake(0, 3, 0, 3);
@@ -197,10 +209,11 @@ static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
         UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 3, 3)];
         d.userInteractionEnabled = NO;
         d.layer.cornerRadius = 1.5;
-        d.backgroundColor = [UIColor.secondaryLabelColor colorWithAlphaComponent:0.85];
+        d.backgroundColor = [UIColor colorWithRed:(CGFloat)(0x6C / 255.0) green:(CGFloat)(0x6C / 255.0) blue:(CGFloat)(0x6C / 255.0) alpha:1.0];
         [self insertSubview:d atIndex:0];
         self.aacDot = d;
 
+        if (![self aacNative]) {
         UIView *t = [[UIView alloc] initWithFrame:CGRectMake(0, 0, AAC_THUMB_IDLE.width, AAC_THUMB_IDLE.height)];
         t.userInteractionEnabled = NO;
         t.backgroundColor = UIColor.whiteColor;
@@ -225,6 +238,7 @@ static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
         self.aacThumb = t;
         self.aacShine = sh;
         [self aacApplyPressed:self.aacPressed animated:NO];
+        }
     }
     CGRect tr = [self trackRectForBounds:self.bounds];
     CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:1.0f];
