@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <math.h>
+#import <CoreText/CoreText.h>
 #include <execinfo.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -66,34 +67,6 @@ KEY(kNoTouch) KEY(kKbBase) KEY(kKbStyle) KEY(kKbClipBtn) KEY(kKbLogBtn)
 @implementation AACWeak
 @end
 
-// Thanh trượt cỡ chữ: có chấm đánh dấu mốc 100%, hít vào mốc khi kéo gần tới (kèm rung nhẹ).
-@interface AACScaleSlider : UISlider
-@property (nonatomic, strong) UIView *aacDot;
-@property (nonatomic, assign) BOOL aacInZone;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *aacHaptic;
-@end
-@implementation AACScaleSlider
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (!self.aacDot) {
-        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 5, 5)];
-        d.userInteractionEnabled = NO;
-        d.layer.cornerRadius = 2.5;
-        d.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.55];
-        [self addSubview:d];
-        self.aacDot = d;
-    }
-    CGRect tr = [self trackRectForBounds:self.bounds];
-    CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:1.0f];
-    self.aacDot.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr));
-    self.aacDot.hidden = fabsf(self.value - 1.0f) < 0.05f;
-}
-- (void)setValue:(float)value animated:(BOOL)animated {
-    [super setValue:value animated:animated];
-    self.aacDot.hidden = fabsf(value - 1.0f) < 0.05f;
-}
-@end
-
 static BOOL        gMaster = YES;
 static BOOL        gOn[AACCount];
 static UIColor    *gColor[AACCount];
@@ -134,6 +107,89 @@ static __thread BOOL gTintBypass;
 
 static inline BOOL OnMain(void) { return [NSThread isMainThread]; }
 static inline const CGFloat *AccRGB(void) { return gDark ? gRGBD : gRGBL; }
+
+// ---- Thanh trượt cỡ chữ: viên kéo kính to, thanh mảnh, chấm nhỏ dưới thanh đánh dấu 100%, hít vào mốc + rung nhẹ.
+static UIImage *AACPillImage(CGSize sz, CGFloat r, UIColor *c) {
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [c setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz.width, sz.height) cornerRadius:r] fill];
+    }];
+}
+
+static UIImage *AACGlassThumb(BOOL dark) {
+    const CGSize canvas = CGSizeMake(62, 44);
+    const CGRect body = CGRectMake(4, 3, 54, 36);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:canvas format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef g = rc.CGContext;
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:17];
+        UIColor *base = dark ? [UIColor colorWithRed:0.17 green:0.17 blue:0.19 alpha:0.97]
+                             : [UIColor colorWithRed:0.98 green:0.98 blue:0.99 alpha:0.98];
+        CGContextSaveGState(g);
+        CGContextSetShadowWithColor(g, CGSizeMake(0, 2), 5, [UIColor colorWithWhite:0 alpha:dark ? 0.55 : 0.28].CGColor);
+        [base setFill];
+        [path fill];
+        CGContextRestoreGState(g);
+        CGContextSaveGState(g);
+        [path addClip];
+        CGFloat comps[8] = { 1,1,1, dark ? 0.20 : 0.55,   1,1,1, 0.0 };
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(g, gr, CGPointMake(0, body.origin.y), CGPointMake(0, body.origin.y + body.size.height * 0.55), 0);
+        CGGradientRelease(gr);
+        CGColorSpaceRelease(cs);
+        CGContextRestoreGState(g);
+        UIBezierPath *edge = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(body, 0.5, 0.5) cornerRadius:16.5];
+        edge.lineWidth = 1.0;
+        [[UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.28 : 0.14] setStroke];
+        [edge stroke];
+    }];
+}
+
+@interface AACScaleSlider : UISlider
+@property (nonatomic, strong) UIView *aacDot;
+@property (nonatomic, assign) BOOL aacInZone;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *aacHaptic;
+@property (nonatomic, assign) NSInteger aacStyle;
+@property (nonatomic, weak) UIColor *aacAccent;
+@end
+@implementation AACScaleSlider
+- (void)aacRebuildLook {
+    BOOL dark = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+    UIColor *acc = gColor[AACFill] ?: [UIColor colorWithRed:(CGFloat)(0xB8 / 255.0) green:(CGFloat)(0xA8 / 255.0) blue:1.0 alpha:1.0];
+    UIColor *accR = [acc resolvedColorWithTraitCollection:self.traitCollection];
+    UIColor *maxC = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.17 : 0.12];
+    const CGSize ts = CGSizeMake(7, 6);
+    UIEdgeInsets caps = UIEdgeInsetsMake(0, 3, 0, 3);
+    [self setMinimumTrackImage:[AACPillImage(ts, 3, accR) resizableImageWithCapInsets:caps] forState:UIControlStateNormal];
+    [self setMaximumTrackImage:[AACPillImage(ts, 3, maxC) resizableImageWithCapInsets:caps] forState:UIControlStateNormal];
+    UIImage *th = AACGlassThumb(dark);
+    [self setThumbImage:th forState:UIControlStateNormal];
+    [self setThumbImage:th forState:UIControlStateHighlighted];
+    self.aacStyle = (NSInteger)self.traitCollection.userInterfaceStyle;
+    self.aacAccent = gColor[AACFill];
+}
+- (void)layoutSubviews {
+    if (!self.aacDot || self.aacStyle != (NSInteger)self.traitCollection.userInterfaceStyle || self.aacAccent != gColor[AACFill]) {
+        [self aacRebuildLook];
+    }
+    [super layoutSubviews];
+    if (!self.aacDot) {
+        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 4, 4)];
+        d.userInteractionEnabled = NO;
+        d.layer.cornerRadius = 2;
+        d.backgroundColor = [UIColor.secondaryLabelColor colorWithAlphaComponent:0.9];
+        [self insertSubview:d atIndex:0];
+        self.aacDot = d;
+    }
+    CGRect tr = [self trackRectForBounds:self.bounds];
+    CGRect th = [self thumbRectForBounds:self.bounds trackRect:tr value:1.0f];
+    self.aacDot.center = CGPointMake(CGRectGetMidX(th), CGRectGetMidY(tr) + 8.5);
+}
+@end
 
 // ---- Cache cờ theo Class: tránh NSStringFromClass + containsString lặp lại trong các đường nóng (layout/scroll).
 enum { AACCN_KB = 1, AACCN_BAD = 2, AACCN_GLASS = 4, AACCN_SHADOW = 8, AACCN_BACKDROP = 16, AACCN_CONTROL = 32 };
@@ -5234,7 +5290,8 @@ static BOOL HostDeclaresAudioRaw(void) {
         [sl.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
         [sl.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
         [sl.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8],
-        [sl.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-10],
+        [sl.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-6],
+        [sl.heightAnchor constraintEqualToConstant:44],
     ]];
     return c;
 }
@@ -6321,6 +6378,81 @@ static void Setup(UIWindow *w) {
     if (f) return f;
     return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
+%end
+
+// ---- Facebook/Messenger tự dựng phông bằng CoreText và UIFontDescriptor nên các hook UIFont ở trên không đủ.
+// Hook thêm các đường tạo phông còn lại (chỉ nạp trong nhóm Facebook để không ảnh hưởng ứng dụng khác).
+static CTFontRef (*o_CTWithName)(CFStringRef, CGFloat, const CGAffineTransform *);
+static CTFontRef (*o_CTWithDesc)(CTFontDescriptorRef, CGFloat, const CGAffineTransform *);
+static CTFontRef (*o_CTUIFont)(CTFontUIFontType, CGFloat, CFStringRef);
+
+static CTFontRef n_CTWithName(CFStringRef name, CGFloat size, const CGAffineTransform *m) {
+    if (gFontInner || (!gFontName && gFontScale == 1.0) || size <= 0) return o_CTWithName(name, size, m);
+    AAC_FONT_INNER_SCOPE;
+    NSString *nm = (__bridge NSString *)name;
+    BOOL icon = nm.length ? AACIconFontName(nm) : YES;
+    CGFloat ns = icon ? size : AACScaled(size);
+    if (gFontName && nm.length && !icon && ![nm isEqualToString:gFontName]) {
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, m);
+        if (f) return f;
+    }
+    return o_CTWithName(name, ns, m);
+}
+
+static CTFontRef n_CTWithDesc(CTFontDescriptorRef d, CGFloat size, const CGAffineTransform *m) {
+    if (gFontInner || gFontScale == 1.0 || size <= 0) return o_CTWithDesc(d, size, m);
+    AAC_FONT_INNER_SCOPE;
+    return o_CTWithDesc(d, AACScaled(size), m);
+}
+
+static CTFontRef n_CTUIFont(CTFontUIFontType t, CGFloat size, CFStringRef lang) {
+    if (gFontInner || (!gFontName && gFontScale == 1.0) || size <= 0) return o_CTUIFont(t, size, lang);
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    if (gFontName && o_CTWithName) {
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, NULL);
+        if (f) return f;
+    }
+    return o_CTUIFont(t, ns, lang);
+}
+
+static void AACInstallCTFontHooks(void) {
+    static BOOL done;
+    if (done) return;
+    done = YES;
+    void *p1 = dlsym(RTLD_DEFAULT, "CTFontCreateWithName");
+    void *p2 = dlsym(RTLD_DEFAULT, "CTFontCreateWithFontDescriptor");
+    void *p3 = dlsym(RTLD_DEFAULT, "CTFontCreateUIFontForLanguage");
+    if (p1) MSHookFunction(p1, (void *)n_CTWithName, (void **)&o_CTWithName);
+    if (p2) MSHookFunction(p2, (void *)n_CTWithDesc, (void **)&o_CTWithDesc);
+    if (p3) MSHookFunction(p3, (void *)n_CTUIFont, (void **)&o_CTUIFont);
+}
+
+%group AACFacebook
+%hook UIFont
++ (UIFont *)fontWithDescriptor:(UIFontDescriptor *)d size:(CGFloat)size {
+    if (gFontInner || gFontScale == 1.0 || size <= 0) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    return %orig(d, AACScaled(size));
+}
++ (UIFont *)monospacedDigitSystemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    CGFloat ns = AACScaled(size);
+    UIFont *f = AACFontMake(ns);
+    return f ?: %orig(ns, weight);
+}
++ (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style compatibleWithTraitCollection:(UITraitCollection *)tc {
+    if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
+    AAC_FONT_INNER_SCOPE;
+    UIFont *o = %orig;
+    if (!o) return o;
+    CGFloat ns = AACScaled(o.pointSize);
+    UIFont *f = AACFontMake(ns);
+    if (f) return f;
+    return ns != o.pointSize ? [o fontWithSize:ns] : o;
+}
+%end
 %end
 
 %hook UITextField
@@ -9719,8 +9851,9 @@ static void NotifyPrevCrash(int attempt) {
         %init(AACContents);
         InstallDockBar();
         @try { AACExtInit(); } @catch (__unused id x) {}
-        if (!gSafe) AACFontSetup();
+        AACFontSetup();
         AACFontScaleInit();
+        if (gSafe) { %init(AACFacebook); AACInstallCTFontHooks(); }
         AACInstallForceSuggest();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
