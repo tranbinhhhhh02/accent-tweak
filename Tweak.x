@@ -5565,13 +5565,13 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
-    if (folder) {
-        // Chọn thư mục: dùng API mới (iOS 14+), nút "Mở" chọn đúng thư mục đang xem.
-        if (@available(iOS 14.0, *)) {
-            Class utCls = NSClassFromString(@"UTType");
-            id ut = [utCls respondsToSelector:@selector(typeWithIdentifier:)] ? [utCls performSelector:@selector(typeWithIdentifier:) withObject:@"public.folder"] : nil;
-            if (ut) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ut]];
-        }
+    // Chọn thư mục theo kiểu "nhập bản sao": hệ thống chép cả thư mục vào vùng tạm của ứng dụng,
+    // không cần quyền truy cập tại chỗ (nút "Mở" trên ứng dụng cài ngoài App Store thường không phản hồi).
+    if (@available(iOS 14.0, *)) {
+        Class utCls = NSClassFromString(@"UTType");
+        id ut = [utCls respondsToSelector:@selector(typeWithIdentifier:)]
+            ? [utCls performSelector:@selector(typeWithIdentifier:) withObject:folder ? @"public.folder" : @"public.item"] : nil;
+        if (ut) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ut] asCopy:YES];
     }
     if (!p) {
 #pragma clang diagnostic push
@@ -5579,7 +5579,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
         // "public.item" để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
         p = [[UIDocumentPickerViewController alloc]
             initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+                           inMode:UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
     }
     p.delegate = self;
