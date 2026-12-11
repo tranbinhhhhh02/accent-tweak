@@ -417,23 +417,6 @@ static BOOL AACFontExtOK(NSString *ext) {
     return [@[@"ttf", @"otf", @"ttc", @"otc", @"dfont", @"woff", @"woff2"] containsObject:ext.lowercaseString ?: @""];
 }
 
-// Nhận dạng phông theo nội dung (cho tệp không có đuôi hoặc sai đuôi).
-static NSString *AACFontSniffExt(NSString *path) {
-    if (!path.length) return nil;
-    int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) return nil;
-    unsigned char b[4] = {0};
-    ssize_t n = read(fd, b, 4);
-    close(fd);
-    if (n < 4) return nil;
-    if ((b[0] == 0x00 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) || memcmp(b, "true", 4) == 0) return @"ttf";
-    if (memcmp(b, "OTTO", 4) == 0) return @"otf";
-    if (memcmp(b, "ttcf", 4) == 0) return @"ttc";
-    if (memcmp(b, "wOFF", 4) == 0) return @"woff";
-    if (memcmp(b, "wOF2", 4) == 0) return @"woff2";
-    return nil;
-}
-
 static NSArray<NSString *> *AACFontFiles(void) {
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:AACFontsDir() error:nil];
     NSMutableArray<NSString *> *r = [NSMutableArray array];
@@ -5307,19 +5290,14 @@ static void AACFontRemoveFamily(NSString *family, BOOL installed) {
 
 // Chép một tệp vào kho phông. Trùng tên nhưng khác nội dung thì đổi tên, không ghi đè.
 static BOOL AACFontImportFile(NSURL *u) {
+    if (!AACFontExtOK(u.pathExtension)) return NO;
     __block BOOL result = NO;
-    // Tệp iCloud chưa tải về: yêu cầu tải trước khi đọc.
-    [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:u error:nil];
     NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
     [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *src) {
         NSFileManager *fm = NSFileManager.defaultManager;
-        NSString *ext = u.pathExtension.lowercaseString;
-        NSString *base = u.lastPathComponent;
-        if (AACFontExtOK(ext)) base = base.stringByDeletingPathExtension;
-        else ext = AACFontSniffExt(src.path);
-        if (!ext.length) return;
-        if (!base.length) base = @"Font";
-        NSString *dest = [AACFontsDir() stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]];
+        NSString *base = u.lastPathComponent.stringByDeletingPathExtension;
+        NSString *ext = u.pathExtension;
+        NSString *dest = [AACFontsDir() stringByAppendingPathComponent:u.lastPathComponent];
         for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
             if ([fm contentsEqualAtPath:dest andPath:src.path]) { result = YES; return; }
             dest = [AACFontsDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, ext]];
@@ -5336,47 +5314,19 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     BOOL sec = [u startAccessingSecurityScopedResource];
     NSNumber *isDir = nil;
     [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
-    if (isDir.boolValue || u.hasDirectoryPath) {
-        // Thư mục từ ứng dụng Tệp/iCloud phải được đọc trong NSFileCoordinator,
-        // nếu không danh sách tệp bên trong sẽ rỗng.
-        NSMutableArray<NSURL *> *files = [NSMutableArray array];
-        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        NSError *cerr = nil;
-        [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&cerr byAccessor:^(NSURL *dirURL) {
-            NSFileManager *fm = NSFileManager.defaultManager;
-            NSArray *keys = @[NSURLIsDirectoryKey, NSURLNameKey];
-            NSMutableArray<NSURL *> *all = [NSMutableArray array];
-            NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:dirURL includingPropertiesForKeys:keys
-                options:NSDirectoryEnumerationSkipsPackageDescendants
-                errorHandler:^BOOL(NSURL *url, NSError *error) { return YES; }];
-            for (NSURL *child in en) [all addObject:child];
-            if (!all.count) {
-                NSArray *flat = [fm contentsOfDirectoryAtURL:dirURL includingPropertiesForKeys:keys options:0 error:nil];
-                if (flat.count) [all addObjectsFromArray:flat];
-            }
-            for (NSURL *child in all) {
-                @autoreleasepool {
-                    NSURL *file = child;
-                    NSString *n = child.lastPathComponent;
-                    if ([n hasPrefix:@"._"]) continue;
-                    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-                    if ([n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
-                        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-                        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
-                    }
-                    NSNumber *sub = nil;
-                    [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
-                    if (sub.boolValue) continue;
-                    if (!AACFontExtOK(file.pathExtension)) {
-                        // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
-                        if (file != child || !AACFontSniffExt(file.path)) continue;
-                    }
-                    [files addObject:file];
-                }
-            }
-        }];
-        for (NSURL *file in files) {
+    if (isDir.boolValue) {
+        NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:u includingPropertiesForKeys:nil options:0 errorHandler:nil];
+        for (NSURL *child in en) {
             @autoreleasepool {
+                NSURL *file = child;
+                NSString *n = child.lastPathComponent;
+                if ([n hasPrefix:@"._"]) continue;
+                // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
+                if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"]) {
+                    NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
+                    file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+                }
+                if (!AACFontExtOK(file.pathExtension)) continue;
                 if (AACFontImportFile(file)) (*good)++; else (*bad)++;
             }
         }
@@ -5455,11 +5405,6 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     AACFontNotice(self);
 }
 
-@end
-
-// Khai báo riêng để không phụ thuộc phiên bản SDK (API có từ iOS 14).
-@protocol AACDocPickerInit <NSObject>
-- (instancetype)initForOpeningContentTypes:(NSArray *)contentTypes asCopy:(BOOL)asCopy;
 @end
 
 @interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate>
@@ -5601,37 +5546,32 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
-    // iOS 14+: dùng API mới với UTType. API cũ + chọn nhiều làm thư mục không bấm "Mở" được.
-    Class utCls = NSClassFromString(@"UTType");
-    SEL newInit = NSSelectorFromString(@"initForOpeningContentTypes:asCopy:");
-    SEL typeSel = NSSelectorFromString(@"typeWithIdentifier:");
-    if (utCls && [UIDocumentPickerViewController instancesRespondToSelector:newInit] && [utCls respondsToSelector:typeSel]) {
-        NSMutableArray *types = [NSMutableArray array];
-        NSArray *ids = folder ? @[@"public.folder", @"public.directory"]
-                              : @[@"public.item", @"public.font", @"public.truetype-ttf-font", @"public.opentype-font",
-                                  @"public.truetype-collection-font", @"org.w3.woff", @"org.w3.woff2", @"public.data"];
-        for (NSString *i in ids) {
-            id t = ((id (*)(id, SEL, NSString *))objc_msgSend)(utCls, typeSel, i);
-            if (t) [types addObject:t];
+    if (folder) {
+        // Chọn thư mục: phải tắt chọn nhiều, nếu không nút "Mở" bị mờ và không chọn được thư mục đang xem.
+        // Dùng API iOS 14+ (UTType lấy động, không cần link UniformTypeIdentifiers).
+        if (@available(iOS 14.0, *)) {
+            Class utCls = NSClassFromString(@"UTType");
+            SEL sType = NSSelectorFromString(@"typeWithIdentifier:");
+            id folderType = (utCls && [utCls respondsToSelector:sType])
+                ? ((id (*)(id, SEL, NSString *))objc_msgSend)(utCls, sType, @"public.folder") : nil;
+            if (folderType) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[folderType] asCopy:NO];
         }
-        if (types.count) {
-            id<AACDocPickerInit> a = (id<AACDocPickerInit>)[UIDocumentPickerViewController alloc];
-            p = (UIDocumentPickerViewController *)[a initForOpeningContentTypes:types asCopy:!folder];
+        if (!p) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.folder"] inMode:UIDocumentPickerModeOpen];
+#pragma clang diagnostic pop
         }
-    }
-    if (!p) {
+        p.allowsMultipleSelection = NO;
+    } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         // "public.item" để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
-        p = [[UIDocumentPickerViewController alloc]
-            initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+        p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.item"] inMode:UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
+        p.allowsMultipleSelection = YES;
     }
     p.delegate = self;
-    // Chọn thư mục phải là chọn đơn, nếu không nút "Mở" bị ẩn và không chọn được thư mục.
-    p.allowsMultipleSelection = !folder;
-    p.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:p animated:YES completion:nil];
 }
 
