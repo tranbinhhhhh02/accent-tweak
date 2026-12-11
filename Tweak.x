@@ -87,6 +87,10 @@ static __thread int gDepth;
 static inline int  AACDepthEnter(void)      { gDepth++; return 0; }
 static inline void AACDepthLeave(int *p)    { gDepth--; }
 #define AAC_DEPTH_SCOPE int _aacScope __attribute__((cleanup(AACDepthLeave))) = AACDepthEnter()
+// Bật khi trình chọn tệp/thư mục đang mở: mọi hook giao diện để nguyên (không tô màu, không đổi phông)
+// để trình chọn của hệ thống hoạt động như bình thường.
+static volatile BOOL gDocPickerUp;
+#define AAC_SKIP (gDepth > AAC_MAXDEPTH || gDocPickerUp)
 static BOOL        gInTry;
 static BOOL        gInTabFix;
 static BOOL        gInContents;
@@ -695,6 +699,7 @@ static NSDictionary *AACLangEnglish(void) {
         @"Xoá phông chữ này": @"Delete this font",
         @"Chọn từ phông chữ đã cài…": @"Choose from installed fonts…",
         @"Chọn tệp phông…": @"Choose font files…",
+        @"Thư mục: mở thư mục rồi bấm Mở. Không được thì dùng Chọn tệp phông: chọn nhiều tệp hoặc một tệp .zip.": @"Folder: open it, then tap Open. If that fails, use Choose font files to pick several files or a .zip.",
         @"Chọn thư mục phông…": @"Choose font folder…",
         @"Tệp đã nhập": @"Files imported",
         @"Tệp lỗi": @"Files failed",
@@ -2090,7 +2095,7 @@ static NSString *AACExtTr(NSString *s) {
 static NSAttributedString *AACExtTrAttr(NSAttributedString *a) {
     if (!a.length) return a;
     NSString *s = a.string;
-    if (!AACExtNeeds(s) || [s containsString:@""]) return a;
+    if (!AACExtNeeds(s) || [s containsString:@"￼"]) return a;
     NSString *t = AACExtTr(s);
     if (!t || [t isEqualToString:s]) return a;
     NSDictionary *at = [a attributesAtIndex:0 effectiveRange:NULL];
@@ -2259,7 +2264,7 @@ static void AACExtFixLabel(UILabel *lb) {
         }
         if (!t.length || [t isEqualToString:s]) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@""]) return;
+        if (!a.length || [a.string containsString:@"￼"]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -2344,7 +2349,7 @@ static void AACExtPendAdd(id owner) {
 static NSAttributedString *AACExtForcedAttr(NSAttributedString *a) {
     if (!a.length || a.length > 600) return a;
     NSString *s = a.string;
-    if ([s containsString:@""]) return a;
+    if ([s containsString:@"￼"]) return a;
     NSString *t = AACExtResolveForced(s);
     if (!t.length || [t isEqualToString:s]) return a;
     return [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
@@ -2400,7 +2405,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
                 }
             } else if ([a isKindOfClass:NSAttributedString.class] && [r isKindOfClass:NSAttributedString.class]) {
                 NSAttributedString *at0 = (NSAttributedString *)a;
-                if (at0.length && at0.length <= 600 && ![at0.string containsString:@""] &&
+                if (at0.length && at0.length <= 600 && ![at0.string containsString:@"￼"] &&
                     AACExtHasForeign(((NSAttributedString *)r).string) && AACExtOrigin(owner, ra)) {
                     NSAttributedString *n0 = AACExtForcedAttr(at0);
                     if (n0 != at0) return n0;
@@ -2425,7 +2430,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
         if ([a isKindOfClass:NSAttributedString.class]) {
             NSAttributedString *at = (NSAttributedString *)a;
             NSString *s = at.string;
-            if (!s.length || s.length > 600 || [s containsString:@""]) return a;
+            if (!s.length || s.length > 600 || [s containsString:@"￼"]) return a;
             if (!(AACExtHasForeign(s) || AACExtLatinPhrase(s))) return a;
             if (!AACExtOrigin(owner, ra)) return a;
             NSAttributedString *n = AACExtForcedAttr(at);
@@ -2899,7 +2904,7 @@ static void AACExtForceLabel(UILabel *lb) {
         NSString *t = AACExtForceStr(s);
         if (!t.length) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@""]) return;
+        if (!a.length || [a.string containsString:@"￼"]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -5331,6 +5336,115 @@ static BOOL AACFontImportFile(NSURL *u) {
     return result;
 }
 
+// ---- Nhập phông từ tệp .zip (stored/deflate), không cần thư viện ngoài ----
+typedef size_t (*AACDecodeFn)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
+static AACDecodeFn AACZipInflater(void) {
+    static AACDecodeFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (AACDecodeFn)dlsym(RTLD_DEFAULT, "compression_decode_buffer");
+        if (!fn) {
+            void *h = dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY);
+            if (h) fn = (AACDecodeFn)dlsym(h, "compression_decode_buffer");
+        }
+    });
+    return fn;
+}
+static inline uint16_t AACRd16(const uint8_t *q) { return (uint16_t)(q[0] | (q[1] << 8)); }
+static inline uint32_t AACRd32(const uint8_t *q) {
+    return (uint32_t)q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+}
+
+static BOOL AACIsZip(NSString *path) {
+    if ([path.pathExtension.lowercaseString isEqualToString:@"zip"]) return YES;
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    NSData *head = [fh readDataOfLength:4];
+    [fh closeFile];
+    return head.length == 4 && AACRd32((const uint8_t *)head.bytes) == 0x04034b50;
+}
+
+// Giải nén các tệp phông trong .zip vào outDir, trả về danh sách tệp đã giải nén.
+static NSArray<NSURL *> *AACZipExtractFonts(NSString *zipPath, NSString *outDir) {
+    NSMutableArray<NSURL *> *out = [NSMutableArray array];
+    NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length < 22 || data.length > 512u * 1024u * 1024u) return out;
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    size_t n = data.length;
+    size_t eocd = SIZE_MAX;
+    size_t lo = n > 22 + 65535 ? n - 22 - 65535 : 0;
+    for (size_t i = n - 22; ; i--) {
+        if (AACRd32(b + i) == 0x06054b50) { eocd = i; break; }
+        if (i == lo) break;
+    }
+    if (eocd == SIZE_MAX) return out;
+    uint16_t count = AACRd16(b + eocd + 10);
+    uint32_t cdSize = AACRd32(b + eocd + 12), cdOff = AACRd32(b + eocd + 16);
+    if ((size_t)cdOff + cdSize > n) return out;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    size_t p = cdOff;
+    for (uint32_t k = 0; k < count && k < 4096; k++) {
+        @autoreleasepool {
+            if (p + 46 > n || AACRd32(b + p) != 0x02014b50) break;
+            uint16_t flags = AACRd16(b + p + 8), method = AACRd16(b + p + 10);
+            uint32_t csize = AACRd32(b + p + 20), usize = AACRd32(b + p + 24);
+            uint16_t nl = AACRd16(b + p + 28), xl = AACRd16(b + p + 30), cl = AACRd16(b + p + 32);
+            uint32_t lho = AACRd32(b + p + 42);
+            if (p + 46 + nl > n) break;
+            NSString *name = [[NSString alloc] initWithBytes:b + p + 46 length:nl encoding:NSUTF8StringEncoding];
+            if (!name) name = [[NSString alloc] initWithBytes:b + p + 46 length:nl encoding:NSISOLatin1StringEncoding];
+            p += 46 + (size_t)nl + xl + cl;
+            if (!name.length || [name hasSuffix:@"/"] || [name containsString:@"__MACOSX"]) continue;
+            NSString *file = name.lastPathComponent;
+            if (!file.length || [file hasPrefix:@"."]) continue;
+            if ((flags & 1) || csize == 0xFFFFFFFFu || usize == 0xFFFFFFFFu) continue;
+            if (usize == 0 || usize > 64u * 1024u * 1024u) continue;
+            if (file.pathExtension.length && !AACFontExtOK(file.pathExtension)) continue;
+            if ((size_t)lho + 30 > n || AACRd32(b + lho) != 0x04034b50) continue;
+            size_t ds = (size_t)lho + 30 + AACRd16(b + lho + 26) + AACRd16(b + lho + 28);
+            if (ds + csize > n) continue;
+            NSData *raw = nil;
+            if (method == 0) {
+                if (csize != usize) continue;
+                raw = [NSData dataWithBytes:b + ds length:csize];
+            } else if (method == 8) {
+                AACDecodeFn fn = AACZipInflater();
+                if (!fn) continue;
+                NSMutableData *m = [NSMutableData dataWithLength:usize];
+                size_t got = fn((uint8_t *)m.mutableBytes, usize, b + ds, csize, NULL, 0x205 /* COMPRESSION_ZLIB */);
+                if (got != usize) continue;
+                raw = m;
+            } else continue;
+            NSString *dir = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", k]];
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *dest = [dir stringByAppendingPathComponent:file];
+            if ([raw writeToFile:dest atomically:YES]) [out addObject:[NSURL fileURLWithPath:dest]];
+        }
+    }
+    return out;
+}
+
+// Nhập một tệp: tệp phông, hoặc tệp .zip chứa phông.
+static void AACFontImportOne(NSURL *file, NSUInteger *good, NSUInteger *bad) {
+    if (file.isFileURL && AACIsZip(file.path)) {
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"aacfontzip-%@", NSUUID.UUID.UUIDString]];
+        __block NSArray<NSURL *> *files = nil;
+        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [co coordinateReadingItemAtURL:file options:NSFileCoordinatorReadingWithoutChanges error:NULL byAccessor:^(NSURL *src) {
+            files = AACZipExtractFonts(src.path, tmp);
+        }];
+        if (!files.count) (*bad)++;
+        for (NSURL *f in files) {
+            @autoreleasepool {
+                if (AACFontImportFile(f)) (*good)++; else (*bad)++;
+            }
+        }
+        [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
+        return;
+    }
+    if (AACFontImportFile(file)) (*good)++; else (*bad)++;
+}
+
 // Nhập tệp hoặc cả thư mục (quét mọi thư mục con).
 static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     BOOL sec = [u startAccessingSecurityScopedResource];
@@ -5367,7 +5481,8 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
                     NSNumber *sub = nil;
                     [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
                     if (sub.boolValue) continue;
-                    if (!AACFontExtOK(file.pathExtension)) {
+                    BOOL zip = [file.pathExtension.lowercaseString isEqualToString:@"zip"];
+                    if (!zip && !AACFontExtOK(file.pathExtension)) {
                         // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
                         if (file != child || !AACFontSniffExt(file.path)) continue;
                     }
@@ -5377,11 +5492,11 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
         }];
         for (NSURL *file in files) {
             @autoreleasepool {
-                if (AACFontImportFile(file)) (*good)++; else (*bad)++;
+                AACFontImportOne(file, good, bad);
             }
         }
     } else {
-        if (AACFontImportFile(u)) (*good)++; else (*bad)++;
+        AACFontImportOne(u, good, bad);
     }
     if (sec) [u stopAccessingSecurityScopedResource];
 }
@@ -5462,7 +5577,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 - (instancetype)initForOpeningContentTypes:(NSArray *)contentTypes asCopy:(BOOL)asCopy;
 @end
 
-@interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate>
+@interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSDictionary *> *> *families;
 @property (nonatomic, copy) NSArray<NSString *> *fileNames;
 @property (nonatomic, copy) NSArray<NSString *> *sysNames;
@@ -5485,6 +5600,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (gDocPickerUp && !self.navigationController.presentedViewController && !self.presentedViewController) gDocPickerUp = NO;
     self.navigationController.navigationBar.prefersLargeTitles = YES;
     [self reloadFonts];
 }
@@ -5520,6 +5636,10 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     int kind = [[self kinds][(NSUInteger)s] intValue];
     return kind == 0 ? AACL(@"Từ Tệp") : (kind == 1 ? AACL(@"Đã cài") : AACL(@"Thêm"));
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    int kind = [[self kinds][(NSUInteger)s] intValue];
+    return kind == 2 ? AACL(@"Thư mục: mở thư mục rồi bấm Mở. Không được thì dùng Chọn tệp phông: chọn nhiều tệp hoặc một tệp .zip.") : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -5611,7 +5731,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
         NSMutableArray *types = [NSMutableArray array];
         NSArray *ids = folder ? @[@"public.folder"]
                               : @[@"public.item", @"public.data", @"public.font", @"public.truetype-ttf-font", @"public.opentype-font",
-                                  @"public.truetype-collection-font", @"org.w3.woff", @"org.w3.woff2"];
+                                  @"public.truetype-collection-font", @"org.w3.woff", @"org.w3.woff2", @"public.zip-archive"];
         for (NSString *i in ids) {
             id t = ((id (*)(id, SEL, NSString *))objc_msgSend)(utCls, typeSel, i);
             if (t) [types addObject:t];
@@ -5633,13 +5753,33 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     p.delegate = self;
     // Thư mục: chọn đơn (vào thư mục rồi bấm "Mở"). Tệp: chọn nhiều cùng lúc.
     p.allowsMultipleSelection = !folder;
-    p.modalPresentationStyle = UIModalPresentationFormSheet;
-    [self presentViewController:p animated:YES completion:nil];
+    // Toàn màn hình, không lồng trong sheet của bảng cài đặt.
+    p.modalPresentationStyle = UIModalPresentationFullScreen;
+    p.presentationController.delegate = self;
+    // Tắt mọi hook giao diện của tweak trong lúc trình chọn đang mở.
+    gDocPickerUp = YES;
+    UIViewController *host = self.navigationController ?: self;
+    while (host.presentedViewController && !host.presentedViewController.isBeingDismissed) host = host.presentedViewController;
+    __weak UIDocumentPickerViewController *wp = p;
+    [host presentViewController:p animated:YES completion:^{ [AACFontManagerVC watchPicker:wp]; }];
 }
 
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {}
+// Phòng trường hợp trình chọn đóng mà không gọi delegate: tự bật lại hook.
++ (void)watchPicker:(__weak UIDocumentPickerViewController *)wp {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!gDocPickerUp) return;
+        UIDocumentPickerViewController *p = wp;
+        if (!p || !p.presentingViewController) { gDocPickerUp = NO; return; }
+        [AACFontManagerVC watchPicker:p];
+    });
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)pc { gDocPickerUp = NO; }
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { gDocPickerUp = NO; }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    gDocPickerUp = NO;
     self.busy = YES;
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     [spin startAnimating];
@@ -6489,7 +6629,7 @@ static void Setup(UIWindow *w) {
 - (void)becomeKeyWindow { %orig; Setup(self); }
 - (void)setRootViewController:(UIViewController *)vc { %orig; Setup(self); }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     BOOL d = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
@@ -6504,7 +6644,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIView
 - (UIColor *)tintColor {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     if (!gMaster || !gOn[AACIcon] || !gColor[AACIcon]) return %orig;
     if (gDark && BigImageView(self)) {
@@ -6516,7 +6656,7 @@ static void Setup(UIWindow *w) {
     return gColor[AACIcon];
 }
 - (void)setTintColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) {
         objc_setAssociatedObject(self, kOrigTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -6528,7 +6668,7 @@ static void Setup(UIWindow *w) {
     %orig;
 }
 - (void)setBackgroundColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     if (!OnMain()) { UIColor *m = ColorRemap(c, AACFill, NULL); %orig(m ?: c); return; }
@@ -6543,7 +6683,7 @@ static void Setup(UIWindow *w) {
 
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     int cls = 0;
@@ -6554,7 +6694,7 @@ static void Setup(UIWindow *w) {
     if (gOn[AACFill] && IsFillCandidateCG(c)) ScheduleCheck(self, NO);
 }
 - (void)setBorderColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = gMaster ? LayerRemap(c, AACFill, NULL) : NULL;
     if (n) { %orig(n); return; }
@@ -6562,7 +6702,7 @@ static void Setup(UIWindow *w) {
     if (gMaster && gOn[AACFill] && IsBlackCG(c)) ScheduleCheck(self, NO);
 }
 - (void)setContentsMultiplyColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = NULL;
     BOOL inkSwap = NO;
@@ -6583,31 +6723,31 @@ static void Setup(UIWindow *w) {
     if (inkSwap) MarkInk(self);
 }
 - (void)setShadowOpacity:(float)v {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (v > 0 && ShadowEligible(self)) { %orig(0); return; }
     %orig;
 }
 - (void)setShadowColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)setShadowRadius:(CGFloat)r {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)setShadowOffset:(CGSize)o {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)layoutSublayers {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (!gMaster || !OnMain()) return;
@@ -6622,7 +6762,7 @@ static void Setup(UIWindow *w) {
 
 %hook CAGradientLayer
 - (void)setColors:(NSArray *)colors {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     LargeAccentFix(self);
@@ -6631,7 +6771,7 @@ static void Setup(UIWindow *w) {
 
 %hook CATextLayer
 - (void)setForegroundColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = (gMaster && c) ? LayerRemap(c, AACIcon, NULL) : NULL;
     if (!n && gMaster && gOn[AACIcon] && c && OnMain() && IsKeyboardLayer(self)) n = KbTextColor(c, self.string, self);
@@ -6641,7 +6781,7 @@ static void Setup(UIWindow *w) {
 
 %hook CAShapeLayer
 - (void)setFillColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     CGColorRef n = LayerRemap(c, AACIcon, NULL);
@@ -6651,7 +6791,7 @@ static void Setup(UIWindow *w) {
     if (!gInTry && (gOn[AACFill] || gOn[AACIcon]) && (IsBlackCG(c) || (gOn[AACIcon] && IsInkCG(c)))) ScheduleCheck(self, YES);
 }
 - (void)setStrokeColor:(CGColorRef)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     CGColorRef n = LayerRemap(c, AACIcon, NULL);
@@ -6664,13 +6804,13 @@ static void Setup(UIWindow *w) {
 
 %hook UISegmentedControl
 - (void)setSelectedSegmentTintColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = (gMaster && gOn[AACFill] && c && OnMain() && IsBlackColor(c)) ? gColor[AACFill] : nil;
     %orig(n ?: c);
 }
 - (void)didMoveToWindow {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (gMaster && gOn[AACFill] && OnMain()) {
@@ -6682,32 +6822,32 @@ static void Setup(UIWindow *w) {
 
 %hook UILabel
 - (void)setTextColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = gMaster ? ColorRemap(c, AACText, NULL) : nil;
     %orig(n ?: c);
     if (self.window) KbLabelFix(self);
 }
 - (void)setText:(NSString *)t {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbLabelFix(self);
 }
 - (void)setAttributedText:(NSAttributedString *)t {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbLabelFix(self);
 }
 - (void)didMoveToWindow {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) { FixLabelBG(self); TabLabelFix(self); KbLabelFix(self); AACExtFixLabel(self); }
 }
 - (void)layoutSubviews {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     FixLabelBG(self);
@@ -6719,7 +6859,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIButton
 - (void)didMoveToWindow {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window && gMaster && gOn[AACIcon] && OnMain() && ViewInKeyboard(self)) {
@@ -6728,13 +6868,13 @@ static void Setup(UIWindow *w) {
     }
 }
 - (void)setTitleColor:(UIColor *)c forState:(UIControlState)st {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = gMaster ? ColorRemap(c, AACText, NULL) : nil;
     %orig(n ?: c, st);
 }
 - (void)setImage:(UIImage *)img forState:(UIControlState)st {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig(IconFix(img), st);
 }
@@ -6742,7 +6882,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIBarButtonItem
 - (void)setImage:(UIImage *)img {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig(IconFix(img));
 }
@@ -6750,19 +6890,19 @@ static void Setup(UIWindow *w) {
 
 %hook UIImageView
 - (void)layoutSubviews {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     BigInkFix(self);
 }
 - (void)didMoveToWindow {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbImageFix(self);
 }
 - (void)setImage:(UIImage *)img {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (OnMain() && !objc_getAssociatedObject(self.layer, kImgView))
         objc_setAssociatedObject(self.layer, kImgView, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -6781,7 +6921,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIImage
 - (UIImage *)imageWithTintColor:(UIColor *)c renderingMode:(UIImageRenderingMode)m {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     UIColor *n = IconTintFix(c);
     UIImage *o = %orig(n, m);
@@ -6792,7 +6932,7 @@ static void Setup(UIWindow *w) {
     return o;
 }
 - (UIImage *)imageWithTintColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     UIColor *n = IconTintFix(c);
     UIImage *o = %orig(n);
@@ -6810,7 +6950,7 @@ static void Setup(UIWindow *w) {
 - (void)setSelectedItem:(UITabBarItem *)item { %orig; TabBarFixLater(self); }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev { %orig; TabBarFixLater(self); }
 - (void)setUnselectedItemTintColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) ? gColor[AACIcon] : c);
 }
@@ -6818,12 +6958,12 @@ static void Setup(UIWindow *w) {
 
 %hook UITabBarItemStateAppearance
 - (void)setIconColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) ? gColor[AACIcon] : c);
 }
 - (void)setTitleTextAttributes:(NSDictionary<NSAttributedStringKey, id> *)attrs {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && gColor[AACIcon] && OnMain()) {
         NSMutableDictionary *m = attrs ? [attrs mutableCopy] : [NSMutableDictionary new];
@@ -6836,12 +6976,12 @@ static void Setup(UIWindow *w) {
 
 %hook UIImageSymbolConfiguration
 + (UIImageSymbolConfiguration *)configurationWithHierarchicalColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     return %orig(IconTintFix(c));
 }
 + (UIImageSymbolConfiguration *)configurationWithPaletteColors:(NSArray<UIColor *> *)colors {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     NSMutableArray *m = [NSMutableArray arrayWithCapacity:colors.count];
     for (UIColor *c in colors) [m addObject:(c ? IconTintFix(c) : c) ?: (id)NSNull.null];
@@ -6861,18 +7001,18 @@ static void Setup(UIWindow *w) {
 %hook UISwitch
 - (void)layoutSubviews { %orig; TagControl(self); }
 - (void)setOnTintColor:(UIColor *)c {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACFill]) ? gColor[AACFill] : c);
 }
 - (UIColor *)onTintColor {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACFill]) return gColor[AACFill];
     return %orig;
 }
 - (void)didMoveToWindow {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     TagControl(self);
@@ -6882,30 +7022,30 @@ static void Setup(UIWindow *w) {
 
 %hook UIColor
 + (UIColor *)colorWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     return RemapRGBA(r, g, b, a) ?: %orig;
 }
 + (UIColor *)colorWithDisplayP3Red:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     return RemapRGBA(r, g, b, a) ?: %orig;
 }
 - (UIColor *)initWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     CGFloat nr = r, ng = g, nb = b, na = a;
     if (RemapComps(&nr, &ng, &nb, &na)) return %orig(nr, ng, nb, na);
     return %orig;
 }
 + (UIColor *)systemBlueColor {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && gColor[AACIcon]) return gColor[AACIcon];
     return %orig;
 }
 + (UIColor *)linkColor {
-    if (gDepth > AAC_MAXDEPTH) return %orig;
+    if (AAC_SKIP) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACText] && gColor[AACText]) return gColor[AACText];
     return %orig;
@@ -7067,7 +7207,7 @@ static void AACInstallCTFontHooks(void) {
 %group AACContents
 %hook CALayer
 - (void)setContents:(id)contents {
-    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
+    if (AAC_SKIP) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gInContents) { %orig; return; }
     if (objc_getAssociatedObject(self, kContentsSrc)) objc_setAssociatedObject(self, kContentsSrc, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7976,6 +8116,7 @@ static UIButton *KbTopButtonAt(UITouch *t) {
 }
 
 static void new_winSend(id self, SEL _cmd, UIEvent *event) {
+    if (gDocPickerUp) { if (orig_winSend) orig_winSend(self, _cmd, event); return; }
     @try {
         if (event.type == UIEventTypeTouches || event.type == UIEventTypePresses) gLastTouch = CFAbsoluteTimeGetCurrent();
         if (event.type == UIEventTypeTouches) ClipOutsideTouch((UIWindow *)self, event);
