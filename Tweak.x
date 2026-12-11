@@ -5336,27 +5336,47 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     BOOL sec = [u startAccessingSecurityScopedResource];
     NSNumber *isDir = nil;
     [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
-    if (isDir.boolValue) {
-        NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:u
-            includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsPackageDescendants
-            errorHandler:^BOOL(NSURL *url, NSError *error) { return YES; }];
-        for (NSURL *child in en) {
+    if (isDir.boolValue || u.hasDirectoryPath) {
+        // Thư mục từ ứng dụng Tệp/iCloud phải được đọc trong NSFileCoordinator,
+        // nếu không danh sách tệp bên trong sẽ rỗng.
+        NSMutableArray<NSURL *> *files = [NSMutableArray array];
+        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        NSError *cerr = nil;
+        [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&cerr byAccessor:^(NSURL *dirURL) {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            NSArray *keys = @[NSURLIsDirectoryKey, NSURLNameKey];
+            NSMutableArray<NSURL *> *all = [NSMutableArray array];
+            NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:dirURL includingPropertiesForKeys:keys
+                options:NSDirectoryEnumerationSkipsPackageDescendants
+                errorHandler:^BOOL(NSURL *url, NSError *error) { return YES; }];
+            for (NSURL *child in en) [all addObject:child];
+            if (!all.count) {
+                NSArray *flat = [fm contentsOfDirectoryAtURL:dirURL includingPropertiesForKeys:keys options:0 error:nil];
+                if (flat.count) [all addObjectsFromArray:flat];
+            }
+            for (NSURL *child in all) {
+                @autoreleasepool {
+                    NSURL *file = child;
+                    NSString *n = child.lastPathComponent;
+                    if ([n hasPrefix:@"._"]) continue;
+                    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
+                    if ([n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
+                        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
+                        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+                    }
+                    NSNumber *sub = nil;
+                    [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
+                    if (sub.boolValue) continue;
+                    if (!AACFontExtOK(file.pathExtension)) {
+                        // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
+                        if (file != child || !AACFontSniffExt(file.path)) continue;
+                    }
+                    [files addObject:file];
+                }
+            }
+        }];
+        for (NSURL *file in files) {
             @autoreleasepool {
-                NSURL *file = child;
-                NSString *n = child.lastPathComponent;
-                if ([n hasPrefix:@"._"]) continue;
-                // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-                if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"]) {
-                    NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-                    file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
-                }
-                NSNumber *sub = nil;
-                [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
-                if (sub.boolValue) continue;
-                if (!AACFontExtOK(file.pathExtension)) {
-                    // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
-                    if (file != child || !AACFontSniffExt(file.path)) continue;
-                }
                 if (AACFontImportFile(file)) (*good)++; else (*bad)++;
             }
         }
