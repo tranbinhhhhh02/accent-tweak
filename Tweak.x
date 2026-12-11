@@ -5364,55 +5364,58 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? 1 + (NSInteger)self.faces.count : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? (NSInteger)self.faces.count : 2; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 0 ? AACL(@"Kiểu chữ") : nil; }
+
+- (BOOL)aacActive {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    return [d boolForKey:kFontOnKey] && [[d dictionaryForKey:kFontSelKey][@"family"] isEqual:self.family];
+}
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (ip.section == 1) {
-        c.textLabel.text = AACL(@"Xoá phông chữ này");
-        c.textLabel.textColor = UIColor.systemRedColor;
+        if (ip.row == 0) {
+            c.textLabel.text = AACL(@"Dùng phông chữ này");
+            if ([self aacActive]) c.accessoryType = UITableViewCellAccessoryCheckmark;
+        } else {
+            c.textLabel.text = AACL(@"Xoá phông chữ này");
+            c.textLabel.textColor = UIColor.systemRedColor;
+        }
         return c;
     }
-    NSDictionary *sel = [NSUserDefaults.standardUserDefaults dictionaryForKey:kFontSelKey];
-    BOOL active = [NSUserDefaults.standardUserDefaults boolForKey:kFontOnKey] && [sel[@"family"] isEqual:self.family];
-    NSString *face = @"";
-    if (ip.row == 0) {
-        c.textLabel.text = AACL(@"Tự động theo độ đậm");
-    } else {
-        NSDictionary *f = self.faces[(NSUInteger)(ip.row - 1)];
-        face = f[@"n"];
-        c.textLabel.text = f[@"s"];
-        UIFont *preview = AACFontRaw(face, 17);
-        if (preview) c.textLabel.font = preview;
-    }
-    if (active && [(sel[@"face"] ?: @"") isEqual:face]) c.accessoryType = UITableViewCellAccessoryCheckmark;
+    // Danh sách kiểu chữ chỉ để xem: cả họ phông được dùng, độ đậm / nghiêng tự khớp theo từng kiểu.
+    NSDictionary *f = self.faces[(NSUInteger)ip.row];
+    c.textLabel.text = f[@"s"];
+    UIFont *preview = AACFontRaw(f[@"n"], 17);
+    if (preview) c.textLabel.font = preview;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
     return c;
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section == 1) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Xoá phông chữ này")
-            message:self.family preferredStyle:UIAlertControllerStyleAlert];
-        __weak AACFontFamilyVC *weakSelf = self;
-        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
-        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            AACFontFamilyVC *me = weakSelf;
-            if (!me) return;
-            AACFontRemoveFamily(me.family, me.installed);
-            [me aacCloseSheet];
-        }]];
-        [self presentViewController:ac animated:YES completion:nil];
+    if (ip.section == 0) return;
+    if (ip.row == 0) {
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        [d setObject:@{ @"family": self.family, @"face": @"", @"faces": self.faces } forKey:kFontSelKey];
+        [d removeObjectForKey:kFontFileKey];
+        [d setBool:YES forKey:kFontOnKey];
+        [tv reloadData];
+        AACFontNotice(self);
         return;
     }
-    NSString *face = ip.row == 0 ? @"" : self.faces[(NSUInteger)(ip.row - 1)][@"n"];
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d setObject:@{ @"family": self.family, @"face": face, @"faces": self.faces } forKey:kFontSelKey];
-    [d removeObjectForKey:kFontFileKey];
-    [d setBool:YES forKey:kFontOnKey];
-    [tv reloadData];
-    AACFontNotice(self);
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Xoá phông chữ này")
+        message:self.family preferredStyle:UIAlertControllerStyleAlert];
+    __weak AACFontFamilyVC *weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        AACFontFamilyVC *me = weakSelf;
+        if (!me) return;
+        AACFontRemoveFamily(me.family, me.installed);
+        [me aacCloseSheet];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
@@ -5565,26 +5568,51 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
+    if (folder) {
+        // Thư mục: nhập bản sao (hệ thống chép cả thư mục vào vùng tạm), không cần quyền mở tại chỗ.
+        // Mỗi cách đều bọc @try; cách nào lỗi thì thử cách kế tiếp.
+        if (@available(iOS 14.0, *)) {
+            @try {
+                Class utCls = NSClassFromString(@"UTType");
+                id ut = [utCls respondsToSelector:@selector(typeWithIdentifier:)]
+                    ? [utCls performSelector:@selector(typeWithIdentifier:) withObject:@"public.folder"] : nil;
+                if (ut) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ut] asCopy:YES];
+            } @catch (__unused NSException *e) { p = nil; }
+        }
+        if (!p) {
+            @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.folder"] inMode:UIDocumentPickerModeImport];
+#pragma clang diagnostic pop
+            } @catch (__unused NSException *e) { p = nil; }
+        }
+        if (p) {
+            p.delegate = self;
+            p.allowsMultipleSelection = NO;
+            @try {
+                [self presentViewController:p animated:YES completion:nil];
+                return;
+            } @catch (__unused NSException *e) { p = nil; }
+        }
+    }
+    // Tệp lẻ (hoặc dự phòng khi không mở được hộp chọn thư mục): chọn nhiều tệp, mọi định dạng.
     @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        // Thư mục: chế độ Open + public.folder, chọn một thư mục bằng nút "Mở" (không dùng asCopy vì thư mục sẽ làm crash).
-        // Tệp lẻ: chế độ Import + public.item để mọi định dạng đều chọn được; đuôi tệp được lọc khi nhập.
-        p = [[UIDocumentPickerViewController alloc]
-            initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+        p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.item"] inMode:UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
     } @catch (__unused NSException *e) { p = nil; }
     if (!p) return;
     p.delegate = self;
-    // Chọn nhiều + thư mục làm mất nút "Mở" nên chỉ bật cho chọn tệp lẻ.
-    p.allowsMultipleSelection = folder ? NO : YES;
+    p.allowsMultipleSelection = YES;
     [self presentViewController:p animated:YES completion:nil];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (controller.presentingViewController) [controller dismissViewControllerAnimated:YES completion:nil];
     self.busy = YES;
+    NSSet<NSString *> *beforeFams = [NSSet setWithArray:self.fileNames ?: @[]];
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     [spin startAnimating];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:spin];
@@ -5595,6 +5623,18 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
             self.busy = NO;
             self.navigationItem.rightBarButtonItem = nil;
             [self reloadFonts];
+            NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+            if (good && !([ud boolForKey:kFontOnKey] && [ud dictionaryForKey:kFontSelKey][@"family"])) {
+                for (NSString *fam in self.fileNames) {
+                    if ([beforeFams containsObject:fam]) continue;
+                    // Cả họ phông (đủ đậm / nghiêng) được dùng, độ đậm tự khớp theo từng kiểu.
+                    [ud setObject:@{ @"family": fam, @"face": @"", @"faces": self.families[fam] ?: @[] } forKey:kFontSelKey];
+                    [ud removeObjectForKey:kFontFileKey];
+                    [ud setBool:YES forKey:kFontOnKey];
+                    [self.tableView reloadData];
+                    break;
+                }
+            }
             NSString *msg = (good || bad)
                 ? [NSString stringWithFormat:@"%@: %lu\n%@: %lu", AACL(@"Tệp đã nhập"), (unsigned long)good, AACL(@"Tệp lỗi"), (unsigned long)bad]
                 : AACL(@"Không tìm thấy tệp phông chữ.");
