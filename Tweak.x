@@ -2095,7 +2095,7 @@ static NSString *AACExtTr(NSString *s) {
 static NSAttributedString *AACExtTrAttr(NSAttributedString *a) {
     if (!a.length) return a;
     NSString *s = a.string;
-    if (!AACExtNeeds(s) || [s containsString:@"￼"]) return a;
+    if (!AACExtNeeds(s) || [s containsString:@""]) return a;
     NSString *t = AACExtTr(s);
     if (!t || [t isEqualToString:s]) return a;
     NSDictionary *at = [a attributesAtIndex:0 effectiveRange:NULL];
@@ -2264,7 +2264,7 @@ static void AACExtFixLabel(UILabel *lb) {
         }
         if (!t.length || [t isEqualToString:s]) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@"￼"]) return;
+        if (!a.length || [a.string containsString:@""]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -2349,7 +2349,7 @@ static void AACExtPendAdd(id owner) {
 static NSAttributedString *AACExtForcedAttr(NSAttributedString *a) {
     if (!a.length || a.length > 600) return a;
     NSString *s = a.string;
-    if ([s containsString:@"￼"]) return a;
+    if ([s containsString:@""]) return a;
     NSString *t = AACExtResolveForced(s);
     if (!t.length || [t isEqualToString:s]) return a;
     return [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
@@ -2405,7 +2405,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
                 }
             } else if ([a isKindOfClass:NSAttributedString.class] && [r isKindOfClass:NSAttributedString.class]) {
                 NSAttributedString *at0 = (NSAttributedString *)a;
-                if (at0.length && at0.length <= 600 && ![at0.string containsString:@"￼"] &&
+                if (at0.length && at0.length <= 600 && ![at0.string containsString:@""] &&
                     AACExtHasForeign(((NSAttributedString *)r).string) && AACExtOrigin(owner, ra)) {
                     NSAttributedString *n0 = AACExtForcedAttr(at0);
                     if (n0 != at0) return n0;
@@ -2430,7 +2430,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
         if ([a isKindOfClass:NSAttributedString.class]) {
             NSAttributedString *at = (NSAttributedString *)a;
             NSString *s = at.string;
-            if (!s.length || s.length > 600 || [s containsString:@"￼"]) return a;
+            if (!s.length || s.length > 600 || [s containsString:@""]) return a;
             if (!(AACExtHasForeign(s) || AACExtLatinPhrase(s))) return a;
             if (!AACExtOrigin(owner, ra)) return a;
             NSAttributedString *n = AACExtForcedAttr(at);
@@ -2904,7 +2904,7 @@ static void AACExtForceLabel(UILabel *lb) {
         NSString *t = AACExtForceStr(s);
         if (!t.length) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@"￼"]) return;
+        if (!a.length || [a.string containsString:@""]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -5310,32 +5310,6 @@ static void AACFontRemoveFamily(NSString *family, BOOL installed) {
     if ([[d dictionaryForKey:kFontSelKey][@"family"] isEqual:family]) AACFontClearSelection();
 }
 
-// Chép một tệp vào kho phông. Trùng tên nhưng khác nội dung thì đổi tên, không ghi đè.
-static BOOL AACFontImportFile(NSURL *u) {
-    __block BOOL result = NO;
-    // Tệp iCloud chưa tải về: yêu cầu tải trước khi đọc.
-    [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:u error:nil];
-    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-    [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *src) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        NSString *ext = u.pathExtension.lowercaseString;
-        NSString *base = u.lastPathComponent;
-        if (AACFontExtOK(ext)) base = base.stringByDeletingPathExtension;
-        else ext = AACFontSniffExt(src.path);
-        if (!ext.length) return;
-        if (!base.length) base = @"Font";
-        NSString *dest = [AACFontsDir() stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]];
-        for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
-            if ([fm contentsEqualAtPath:dest andPath:src.path]) { result = YES; return; }
-            dest = [AACFontsDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, ext]];
-        }
-        if (![fm copyItemAtPath:src.path toPath:dest error:nil]) return;
-        if (!AACFontPSName(dest).length) { [fm removeItemAtPath:dest error:nil]; return; }
-        result = YES;
-    }];
-    return result;
-}
-
 // ---- Nhập phông từ tệp .zip (stored/deflate), không cần thư viện ngoài ----
 typedef size_t (*AACDecodeFn)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
 static AACDecodeFn AACZipInflater(void) {
@@ -5353,6 +5327,142 @@ static AACDecodeFn AACZipInflater(void) {
 static inline uint16_t AACRd16(const uint8_t *q) { return (uint16_t)(q[0] | (q[1] << 8)); }
 static inline uint32_t AACRd32(const uint8_t *q) {
     return (uint32_t)q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+}
+
+
+// ---- UTType nạp lúc chạy: nhiều app không liên kết UniformTypeIdentifiers nên NSClassFromString trả nil,
+// khi đó trình chọn rơi về API cũ và KHÔNG chọn được thư mục. Nạp framework thủ công để luôn dùng API mới.
+static Class AACUTTypeClass(void) {
+    static Class c;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        c = NSClassFromString(@"UTType");
+        if (!c) {
+            dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", RTLD_NOW);
+            c = NSClassFromString(@"UTType");
+        }
+    });
+    return c;
+}
+static id AACUTTypeID(NSString *ident) {
+    Class c = AACUTTypeClass();
+    SEL sel = NSSelectorFromString(@"typeWithIdentifier:");
+    if (!c || ![c respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL, NSString *))objc_msgSend)(c, sel, ident);
+}
+static id AACUTTypeExt(NSString *ext) {
+    Class c = AACUTTypeClass();
+    SEL sel = NSSelectorFromString(@"typeWithFilenameExtension:");
+    if (!c || ![c respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL, NSString *))objc_msgSend)(c, sel, ext);
+}
+
+static inline uint16_t AACRd16be(const uint8_t *q) { return (uint16_t)((q[0] << 8) | q[1]); }
+static inline uint32_t AACRd32be(const uint8_t *q) {
+    return ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | (uint32_t)q[3];
+}
+static inline void AACWr16be(uint8_t *q, uint16_t v) { q[0] = (uint8_t)(v >> 8); q[1] = (uint8_t)v; }
+static inline void AACWr32be(uint8_t *q, uint32_t v) {
+    q[0] = (uint8_t)(v >> 24); q[1] = (uint8_t)(v >> 16); q[2] = (uint8_t)(v >> 8); q[3] = (uint8_t)v;
+}
+
+// WOFF 1.0 -> sfnt (ttf/otf) để CoreText đăng ký được. WOFF2 (Brotli) iOS không hỗ trợ nên bỏ qua.
+static NSData *AACWoffToSfnt(NSData *woff, NSString **extOut) {
+    const uint8_t *w = (const uint8_t *)woff.bytes;
+    size_t n = woff.length;
+    if (n < 44 || memcmp(w, "wOFF", 4) != 0) return nil;
+    AACDecodeFn inf = AACZipInflater();
+    if (!inf) return nil;
+    uint32_t flavor = AACRd32be(w + 4);
+    uint32_t nt = AACRd16be(w + 12);
+    if (nt == 0 || nt > 256 || n < 44 + 20 * (size_t)nt) return nil;
+    size_t need = 12 + 16 * (size_t)nt;
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint8_t *e = w + 44 + 20 * (size_t)i;
+        uint32_t orig = AACRd32be(e + 12);
+        if (orig > 128u * 1024u * 1024u) return nil;
+        need += ((size_t)orig + 3) & ~(size_t)3;
+        if (need > 256u * 1024u * 1024u) return nil;
+    }
+    NSMutableData *out = [NSMutableData dataWithLength:need];
+    uint8_t *o = (uint8_t *)out.mutableBytes;
+    uint32_t pow2 = 1, sel = 0;
+    while ((pow2 << 1) <= nt) { pow2 <<= 1; sel++; }
+    AACWr32be(o, flavor);
+    AACWr16be(o + 4, (uint16_t)nt);
+    AACWr16be(o + 6, (uint16_t)(pow2 * 16));
+    AACWr16be(o + 8, (uint16_t)sel);
+    AACWr16be(o + 10, (uint16_t)(nt * 16 - pow2 * 16));
+    size_t pos = 12 + 16 * (size_t)nt;
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint8_t *e = w + 44 + 20 * (size_t)i;
+        uint32_t off = AACRd32be(e + 4), comp = AACRd32be(e + 8), orig = AACRd32be(e + 12), sum = AACRd32be(e + 16);
+        if ((size_t)off + comp > n) return nil;
+        if (comp == orig) {
+            memcpy(o + pos, w + off, orig);
+        } else if (comp < orig && comp > 6) {
+            // Dữ liệu zlib: bỏ 2 byte đầu và 4 byte adler32 cuối, còn lại là deflate thô.
+            size_t got = inf(o + pos, orig, w + off + 2, (size_t)comp - 6, NULL, 0x205 /* COMPRESSION_ZLIB */);
+            if (got != orig) return nil;
+        } else {
+            return nil;
+        }
+        uint8_t *r = o + 12 + 16 * (size_t)i;
+        memcpy(r, e, 4);
+        AACWr32be(r + 4, sum);
+        AACWr32be(r + 8, (uint32_t)pos);
+        AACWr32be(r + 12, orig);
+        pos += ((size_t)orig + 3) & ~(size_t)3;
+    }
+    if (extOut) *extOut = (flavor == 0x4F54544Fu) ? @"otf" : @"ttf";
+    return out;
+}
+
+// Chép một tệp vào kho phông. Trùng tên nhưng khác nội dung thì đổi tên, không ghi đè.
+// Tệp .woff được đổi sang ttf/otf trước khi lưu.
+static BOOL AACFontImportFile(NSURL *u) {
+    __block BOOL result = NO;
+    // Tệp iCloud chưa tải về: yêu cầu tải trước khi đọc.
+    [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:u error:nil];
+    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *src) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *ext = u.pathExtension.lowercaseString;
+        NSString *base = u.lastPathComponent;
+        if (AACFontExtOK(ext)) base = base.stringByDeletingPathExtension;
+        else ext = AACFontSniffExt(src.path);
+        if (!ext.length) return;
+        if (!base.length) base = @"Font";
+        NSString *srcPath = src.path;
+        NSString *tmpConv = nil;
+        if ([ext isEqualToString:@"woff"]) {
+            NSData *wd = [NSData dataWithContentsOfFile:src.path options:NSDataReadingMappedIfSafe error:nil];
+            NSString *nx = nil;
+            NSData *sf = wd ? AACWoffToSfnt(wd, &nx) : nil;
+            if (!sf.length || !nx.length) return;
+            tmpConv = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                       [NSString stringWithFormat:@"aacwoff-%@.%@", NSUUID.UUID.UUIDString, nx]];
+            if (![sf writeToFile:tmpConv atomically:YES]) return;
+            srcPath = tmpConv;
+            ext = nx;
+        } else if ([ext isEqualToString:@"woff2"]) {
+            return;
+        }
+        NSString *dest = [AACFontsDir() stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]];
+        BOOL same = NO;
+        for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
+            if ([fm contentsEqualAtPath:dest andPath:srcPath]) { same = YES; break; }
+            dest = [AACFontsDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, ext]];
+        }
+        if (same) {
+            result = YES;
+        } else if ([fm copyItemAtPath:srcPath toPath:dest error:nil]) {
+            if (AACFontPSName(dest).length) result = YES;
+            else [fm removeItemAtPath:dest error:nil];
+        }
+        if (tmpConv) [fm removeItemAtPath:tmpConv error:nil];
+    }];
+    return result;
 }
 
 static BOOL AACIsZip(NSString *path) {
@@ -5721,20 +5831,26 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
-    // iOS 14+: API mới với UTType (tạo lúc chạy, không cần liên kết UniformTypeIdentifiers).
-    // Chọn thư mục: CHỈ dùng "public.folder". Thêm "public.directory" làm trình chọn không vào
-    // chế độ chọn thư mục, tệp bị mờ và nút "Mở" không bấm được.
-    Class utCls = NSClassFromString(@"UTType");
+    // iOS 14+: API mới với UTType (nạp UniformTypeIdentifiers lúc chạy nên app nào cũng dùng được).
+    // Chọn thư mục: CHỈ dùng "public.folder" (thêm loại khác làm nút "Mở" bị mờ).
+    // Chọn tệp: mọi định dạng phông (ttf, otf, ttc, otc, dfont, woff, woff2) và zip, chọn nhiều tệp.
     SEL newInit = NSSelectorFromString(@"initForOpeningContentTypes:asCopy:");
-    SEL typeSel = NSSelectorFromString(@"typeWithIdentifier:");
-    if (utCls && [UIDocumentPickerViewController instancesRespondToSelector:newInit] && [utCls respondsToSelector:typeSel]) {
+    if (AACUTTypeClass() && [UIDocumentPickerViewController instancesRespondToSelector:newInit]) {
         NSMutableArray *types = [NSMutableArray array];
-        NSArray *ids = folder ? @[@"public.folder"]
-                              : @[@"public.item", @"public.data", @"public.font", @"public.truetype-ttf-font", @"public.opentype-font",
-                                  @"public.truetype-collection-font", @"org.w3.woff", @"org.w3.woff2", @"public.zip-archive"];
-        for (NSString *i in ids) {
-            id t = ((id (*)(id, SEL, NSString *))objc_msgSend)(utCls, typeSel, i);
+        if (folder) {
+            id t = AACUTTypeID(@"public.folder");
             if (t) [types addObject:t];
+        } else {
+            for (NSString *i in @[@"public.item", @"public.data", @"public.font", @"public.truetype-ttf-font",
+                                  @"public.opentype-font", @"public.truetype-collection-font", @"com.apple.font-suitcase",
+                                  @"org.w3.woff", @"org.w3.woff2", @"public.zip-archive"]) {
+                id t = AACUTTypeID(i);
+                if (t) [types addObject:t];
+            }
+            for (NSString *e in @[@"ttf", @"otf", @"ttc", @"otc", @"dfont", @"woff", @"woff2", @"zip"]) {
+                id t = AACUTTypeExt(e);
+                if (t) [types addObject:t];
+            }
         }
         if (types.count) {
             id<AACDocPickerInit> a = (id<AACDocPickerInit>)[UIDocumentPickerViewController alloc];
@@ -5753,6 +5869,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     p.delegate = self;
     // Thư mục: chọn đơn (vào thư mục rồi bấm "Mở"). Tệp: chọn nhiều cùng lúc.
     p.allowsMultipleSelection = !folder;
+    p.shouldShowFileExtensions = YES;
     // Toàn màn hình, không lồng trong sheet của bảng cài đặt.
     p.modalPresentationStyle = UIModalPresentationFullScreen;
     p.presentationController.delegate = self;
