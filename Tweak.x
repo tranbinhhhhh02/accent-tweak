@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <dlfcn.h>
 #import <objc/message.h>
@@ -43,8 +45,7 @@ static NSString *const kHideHomeKey  = @"AccentColorAll_HideHomeBar";
 static NSString *const kFontOnKey    = @"AccentColorAll_FontEnabled";
 static NSString *const kFontFileKey  = @"AccentColorAll_FontFile";
 static NSString *const kFontScaleKey = @"AccentColorAll_FontScale";
-static NSString *const kFontSelKey   = @"AccentColorAll_FontSelection";
-static NSString *const kFontSysKey   = @"AccentColorAll_FontInstalled";
+static NSString *const kFontPSKey    = @"AccentColorAll_FontPS";
 
 #define KEY(n) static const void *n = &n;
 KEY(kFill) KEY(kOurGR) KEY(kGestureFlag) KEY(kTintVer) KEY(kIconShape) KEY(kMonoBlack)
@@ -383,9 +384,6 @@ static void ReinstallSignals(void) {
 static void TabBarFix(UITabBar *bar);
 
 static NSString *gFontName;
-static NSString *gFontUpright[9];   // 9 độ đậm: 100 → 900
-static NSString *gFontItalics[9];
-static NSSet<NSString *> *gFontOwn;
 
 // Tỉ lệ cỡ chữ (1.0 = mặc định). Chỉ đọc một lần lúc nạp để toàn bộ giao diện nhất quán; đổi bằng thanh kéo trong Cài đặt, áp dụng sau khi mở lại.
 static CGFloat gFontScale = 1.0;
@@ -413,98 +411,12 @@ static NSString *AACFontsDir(void) {
     return dir;
 }
 
-static BOOL AACFontExtOK(NSString *ext) {
-    return [@[@"ttf", @"otf", @"ttc", @"otc", @"dfont", @"woff", @"woff2"] containsObject:ext.lowercaseString ?: @""];
-}
-
-// ---- WOFF 1.0 -> sfnt (TTF/OTF). Trả về NULL nếu tệp hỏng. Bộ nhớ trả về cần free().
-typedef int (*AACUncompressFn)(unsigned char *dst, unsigned long *dstLen, const unsigned char *src, unsigned long srcLen);
-
-static inline uint32_t AACBE32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
-static inline uint16_t AACBE16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
-static inline void AACPut32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
-static inline void AACPut16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
-
-static uint8_t *AACWoffToSfnt(const uint8_t *in, size_t inLen, AACUncompressFn unz, size_t *outLen, uint32_t *flavorOut) {
-    if (!in || !unz || inLen < 44 || AACBE32(in) != 0x774F4646u) return NULL; // 'wOFF'
-    uint32_t flavor = AACBE32(in + 4);
-    uint16_t n = AACBE16(in + 12);
-    if (n == 0 || n > 512 || inLen < 44 + (size_t)n * 20) return NULL;
-    size_t total = 12 + (size_t)n * 16;
-    for (uint16_t i = 0; i < n; i++) {
-        const uint8_t *e = in + 44 + (size_t)i * 20;
-        uint32_t orig = AACBE32(e + 12);
-        if (orig > 0x10000000u) return NULL;
-        total += ((size_t)orig + 3) & ~(size_t)3;
-    }
-    uint8_t *out = (uint8_t *)calloc(1, total);
-    if (!out) return NULL;
-    uint16_t pow2 = 1, log2v = 0;
-    while ((uint32_t)pow2 * 2 <= n) { pow2 = (uint16_t)(pow2 * 2); log2v++; }
-    AACPut32(out, flavor);
-    AACPut16(out + 4, n);
-    AACPut16(out + 6, (uint16_t)(pow2 * 16));
-    AACPut16(out + 8, log2v);
-    AACPut16(out + 10, (uint16_t)(n * 16 - pow2 * 16));
-    size_t pos = 12 + (size_t)n * 16;
-    for (uint16_t i = 0; i < n; i++) {
-        const uint8_t *e = in + 44 + (size_t)i * 20;
-        uint32_t off = AACBE32(e + 4), comp = AACBE32(e + 8), orig = AACBE32(e + 12);
-        if ((size_t)off + comp > inLen || comp > orig) { free(out); return NULL; }
-        uint8_t *rec = out + 12 + (size_t)i * 16;
-        memcpy(rec, e, 4);
-        memcpy(rec + 4, e + 16, 4);
-        AACPut32(rec + 8, (uint32_t)pos);
-        AACPut32(rec + 12, orig);
-        if (comp == orig) {
-            memcpy(out + pos, in + off, orig);
-        } else {
-            unsigned long dl = orig;
-            if (unz(out + pos, &dl, in + off, comp) != 0 || dl != orig) { free(out); return NULL; }
-        }
-        pos += ((size_t)orig + 3) & ~(size_t)3;
-    }
-    if (outLen) *outLen = total;
-    if (flavorOut) *flavorOut = flavor;
-    return out;
-}
-
-// Nhận diện định dạng theo 4 byte đầu. dfont không có chữ ký nên trả về nil (khi đó dựa vào đuôi tệp).
-static NSString *AACFontSniff(NSString *path) {
-    if (!path.length) return nil;
-    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:path];
-    if (!h) return nil;
-    NSData *d = nil;
-    @try { d = [h readDataOfLength:4]; } @catch (NSException *e) { d = nil; }
-    [h closeFile];
-    if (d.length < 4) return nil;
-    uint32_t m = AACBE32((const uint8_t *)d.bytes);
-    if (m == 0x00010000u || m == 0x74727565u) return @"ttf";
-    if (m == 0x4F54544Fu) return @"otf";
-    if (m == 0x74746366u) return @"ttc";
-    if (m == 0x774F4646u) return @"woff";
-    if (m == 0x774F4632u) return @"woff2";
-    return nil;
-}
-
-static AACUncompressFn AACZlibUncompress(void) {
-    static AACUncompressFn fn;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fn = (AACUncompressFn)dlsym(RTLD_DEFAULT, "uncompress");
-        if (!fn) {
-            void *h = dlopen("/usr/lib/libz.1.dylib", RTLD_LAZY);
-            if (h) fn = (AACUncompressFn)dlsym(h, "uncompress");
-        }
-    });
-    return fn;
-}
-
 static NSArray<NSString *> *AACFontFiles(void) {
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:AACFontsDir() error:nil];
     NSMutableArray<NSString *> *r = [NSMutableArray array];
     for (NSString *f in all) {
-        if (AACFontExtOK(f.pathExtension)) [r addObject:f];
+        NSString *e = f.pathExtension.lowercaseString;
+        if ([e isEqualToString:@"ttf"] || [e isEqualToString:@"otf"] || [e isEqualToString:@"ttc"] || [e isEqualToString:@"otc"] || [e isEqualToString:@"dfont"]) [r addObject:f];
     }
     return [r sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
 }
@@ -552,178 +464,25 @@ static BOOL AACIconFontName(NSString *n) {
     return r;
 }
 
-// ---- Nhận diện độ đậm / nghiêng từ tên kiểu chữ.
-static int AACStyleSlot(NSString *style) {
-    NSString *l = style.lowercaseString ?: @"";
-    for (NSString *c in @[@" ", @"-", @"_"]) l = [l stringByReplacingOccurrencesOfString:c withString:@""];
-    if ([l containsString:@"hairline"] || [l containsString:@"thin"]) return 0;
-    if ([l containsString:@"extralight"] || [l containsString:@"ultralight"]) return 1;
-    if ([l containsString:@"light"]) return 2;
-    if ([l containsString:@"extrabold"] || [l containsString:@"ultrabold"] || [l containsString:@"heavy"]) return 7;
-    if ([l containsString:@"semibold"] || [l containsString:@"demi"]) return 5;
-    if ([l containsString:@"black"]) return 8;
-    if ([l containsString:@"bold"]) return 6;
-    if ([l containsString:@"medium"]) return 4;
-    return 3;
-}
-
-static BOOL AACStyleItalic(NSString *style) {
-    NSString *l = style.lowercaseString ?: @"";
-    return [l containsString:@"italic"] || [l containsString:@"oblique"];
-}
-
-static NSString *AACNameStyle(NSString *name) {
-    NSRange r = [name rangeOfString:@"-" options:NSBackwardsSearch];
-    return r.location == NSNotFound ? @"" : [name substringFromIndex:r.location + 1];
-}
-
-static int AACWeightSlot(UIFontWeight w) {
-    static const double v[9] = { -0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62 };
-    int best = 3;
-    for (int i = 0; i < 9; i++) {
-        if (fabs((double)w - v[i]) < fabs((double)w - v[best])) best = i;
-    }
-    return best;
-}
-
-static NSDictionary *AACFaceInfo(NSString *name, NSString *style, NSString *file) {
-    NSString *st = style.length ? style : AACNameStyle(name);
-    NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    d[@"n"] = name;
-    d[@"s"] = st.length ? st : @"Regular";
-    d[@"w"] = @(AACStyleSlot(st));
-    d[@"i"] = @(AACStyleItalic(st));
-    if (file.length) d[@"f"] = file;
-    return d;
-}
-
-static NSArray<NSDictionary *> *AACSortFaces(NSArray<NSDictionary *> *faces) {
-    return [faces sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        NSComparisonResult r = [(NSNumber *)a[@"i"] compare:b[@"i"]];
-        if (r != NSOrderedSame) return r;
-        r = [(NSNumber *)a[@"w"] compare:b[@"w"]];
-        if (r != NSOrderedSame) return r;
-        return [(NSString *)a[@"n"] localizedCaseInsensitiveCompare:b[@"n"]];
-    }];
-}
-
-// Đọc mọi kiểu chữ trong một tệp (TTC/OTC/biến thể có thể chứa nhiều kiểu, nhiều họ).
-static NSArray<NSDictionary *> *AACFileFaces(NSString *file) {
-    AACCTDescFn fn = (AACCTDescFn)dlsym(RTLD_DEFAULT, "CTFontManagerCreateFontDescriptorsFromURL");
-    if (!fn || !file.length) return @[];
-    NSString *path = [AACFontsDir() stringByAppendingPathComponent:file];
-    CFArrayRef arr = fn((__bridge CFURLRef)[NSURL fileURLWithPath:path]);
-    if (!arr) return @[];
-    NSMutableArray *r = [NSMutableArray array];
-    for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
-        UIFontDescriptor *ud = (__bridge UIFontDescriptor *)CFArrayGetValueAtIndex(arr, i);
-        id name = [ud objectForKey:UIFontDescriptorNameAttribute];
-        if (![name isKindOfClass:NSString.class] || ![(NSString *)name length]) name = [ud postscriptName];
-        if (![(NSString *)name length]) continue;
-        id fam = [ud objectForKey:UIFontDescriptorFamilyAttribute];
-        if (![fam isKindOfClass:NSString.class] || ![(NSString *)fam length])
-            fam = [[(NSString *)name componentsSeparatedByString:@"-"] firstObject];
-        id style = [ud objectForKey:UIFontDescriptorFaceAttribute];
-        NSMutableDictionary *d = [AACFaceInfo(name, [style isKindOfClass:NSString.class] ? style : nil, file) mutableCopy];
-        d[@"fam"] = fam;
-        [r addObject:d];
-    }
-    CFRelease(arr);
-    return r;
-}
-
-// Họ phông → danh sách kiểu, gom từ tất cả tệp đã nhập.
-static NSDictionary<NSString *, NSArray<NSDictionary *> *> *AACFileFamilies(void) {
-    NSMutableDictionary<NSString *, NSMutableArray *> *m = [NSMutableDictionary dictionary];
-    NSMutableSet *seen = [NSMutableSet set];
-    for (NSString *file in AACFontFiles()) {
-        for (NSDictionary *face in AACFileFaces(file)) {
-            if ([seen containsObject:face[@"n"]]) continue;
-            [seen addObject:face[@"n"]];
-            NSString *fam = face[@"fam"];
-            if (!m[fam]) m[fam] = [NSMutableArray array];
-            [m[fam] addObject:face];
-        }
-    }
-    NSMutableDictionary *r = [NSMutableDictionary dictionary];
-    for (NSString *k in m) r[k] = AACSortFaces(m[k]);
-    return r;
-}
-
-static NSArray<NSDictionary *> *AACInstalledFaces(NSString *family) {
-    NSMutableArray *r = [NSMutableArray array];
-    for (NSString *n in [UIFont fontNamesForFamilyName:family]) [r addObject:AACFaceInfo(n, nil, nil)];
-    return AACSortFaces(r);
-}
-
-// Phông gốc (không bị hook thay thế), dùng để xem trước.
-static UIFont *AACFontRaw(NSString *name, CGFloat size) {
-    if (!name.length) return nil;
-    AAC_FONT_INNER_SCOPE;
-    return [UIFont fontWithName:name size:size];
-}
-
-static NSString *AACFontPick(int slot, BOOL italic) {
-    if (slot < 0 || slot > 8) slot = 3;
-    NSString *n = italic ? gFontItalics[slot] : gFontUpright[slot];
-    return n ?: gFontName;
-}
-
-static NSString *AACFontPickForName(NSString *name) {
-    NSString *st = AACNameStyle(name);
-    return AACFontPick(AACStyleSlot(st), AACStyleItalic(st));
-}
-
-static UIFont *AACFontMake(CGFloat size, int slot, BOOL italic) {
+static UIFont *AACFontMake(CGFloat size) {
     if (!gFontName || size <= 0) return nil;
-    return [UIFont fontWithName:AACFontPick(slot, italic) size:size];
-}
-
-static NSString *AACNearestFace(NSArray<NSDictionary *> *faces, int slot, BOOL italic) {
-    NSString *best = nil;
-    int score = 1000;
-    for (NSDictionary *f in faces) {
-        int s = abs([f[@"w"] intValue] - slot) * 2 + ([f[@"i"] boolValue] != italic ? 100 : 0);
-        if (s < score) { score = s; best = f[@"n"]; }
-    }
-    return best;
+    return [UIFont fontWithName:gFontName size:size];
 }
 
 static void AACFontSetup(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (![d boolForKey:kFontOnKey]) return;
-    NSDictionary *sel = [d dictionaryForKey:kFontSelKey];
-    if (!sel) {
-        // Chuyển lựa chọn của phiên bản cũ (một tệp) sang định dạng mới.
-        NSString *old = [d stringForKey:kFontFileKey].lastPathComponent;
-        NSArray<NSDictionary *> *faces = old.length ? AACFileFaces(old) : @[];
-        if (!faces.count) return;
-        sel = @{ @"family": faces[0][@"fam"], @"face": faces[0][@"n"], @"faces": faces };
-        [d setObject:sel forKey:kFontSelKey];
+    NSString *file = [d stringForKey:kFontFileKey].lastPathComponent;
+    NSString *ps = [d stringForKey:kFontPSKey];
+    if (file.length) {
+        NSString *path = [AACFontsDir() stringByAppendingPathComponent:file];
+        if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+            if (!ps.length) ps = AACFontPSName(path);
+            AACFontRegister(path);
+        }
     }
-    NSArray *list = [sel[@"faces"] isKindOfClass:NSArray.class] ? sel[@"faces"] : @[];
-    NSMutableSet *files = [NSMutableSet set];
-    for (NSDictionary *f in list) {
-        NSString *file = [f[@"f"] lastPathComponent];
-        if (!file.length || [files containsObject:file]) continue;
-        [files addObject:file];
-        AACFontRegister([AACFontsDir() stringByAppendingPathComponent:file]);
-    }
-    NSMutableArray *ok = [NSMutableArray array];
-    for (NSDictionary *f in list) {
-        if (AACFontRaw(f[@"n"], 12)) [ok addObject:f];
-    }
-    if (!ok.count) return;
-    NSString *fixed = sel[@"face"];
-    if (fixed.length && !AACFontRaw(fixed, 12)) fixed = nil;
-    NSMutableSet *own = [NSMutableSet set];
-    for (NSDictionary *f in ok) [own addObject:f[@"n"]];
-    for (int i = 0; i < 9; i++) {
-        gFontUpright[i] = fixed.length ? fixed : AACNearestFace(ok, i, NO);
-        gFontItalics[i] = fixed.length ? fixed : AACNearestFace(ok, i, YES);
-    }
-    gFontOwn = [own copy];
-    gFontName = gFontUpright[3];
+    if (!ps.length) return;
+    if ([UIFont fontWithName:ps size:12]) gFontName = ps;
 }
 
 static NSString *const kLangKey       = @"AccentColorAll_Language";
@@ -739,7 +498,6 @@ static NSDictionary *AACLangEnglish(void) {
     dispatch_once(&once, ^{
         t = @{
         @"Phông chữ": @"Fonts",
-        @"Bạn chưa thêm phông chữ nào.": @"You haven't added any fonts yet.",
         @"Cỡ chữ": @"Font size",
         @"Đặt lại": @"Reset",
         @"Cỡ chữ: kéo thanh để đổi, áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Font size: drag the slider to change it; applies after fully closing and reopening the app.",
@@ -747,25 +505,30 @@ static NSDictionary *AACLangEnglish(void) {
         @"Bàn phím": @"Keyboard",
         @"Màu nhấn": @"Accent color",
         @"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại.": @"Fonts are saved per app and apply after relaunch.",
-        @"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.": @"Dimmed: no action available. B/I/U light up when the selection is formatted. TrollPad moves shortcuts to the suggestion bar.\nEnable either Kayoko or CopyLog; its button sits at the right of the dock.",
-        @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
         @"Quản lý phông chữ": @"Manage fonts",
-        @"Từ Tệp": @"From Files",
-        @"Đã cài": @"Installed",
+        @"Mặc định": @"Default",
+        @"Từ tệp": @"From files",
         @"Thêm": @"Add",
-        @"Đã thêm từ Tệp": @"Added from Files",
-        @"Phông đã cài": @"Installed font",
-        @"kiểu": @"styles",
         @"Đang dùng": @"In use",
-        @"Kiểu chữ": @"Styles",
-        @"Tự động theo độ đậm": @"Automatic by weight",
-        @"Xoá phông chữ này": @"Delete this font",
+        @"Chạm để dùng phông mặc định": @"Tap to use the default font",
+        @"Đã thêm từ Tệp · %lu kiểu": @"Added from Files · %lu styles",
+        @"Đang dùng · %lu kiểu": @"In use · %lu styles",
         @"Chọn từ phông chữ đã cài…": @"Choose from installed fonts…",
         @"Thêm từ Tệp…": @"Add from Files…",
         @"Thêm từ Thư mục…": @"Add from Folder…",
-        @"Tệp đã nhập": @"Files imported",
-        @"Tệp lỗi": @"Files failed",
-        @"Không tìm thấy tệp phông chữ.": @"No font files found.",
+        @"Vuốt trái để xoá phông chữ đã thêm. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Swipe left to delete an added font. Applies after fully closing and reopening the app.",
+        @"Chạm một kiểu để dùng. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Tap a style to use it. Applies after fully closing and reopening the app.",
+        @"Đang nhập phông chữ…": @"Importing fonts…",
+        @"Đã thêm %lu tệp phông chữ.": @"Added %lu font files.",
+        @"%lu tệp không hợp lệ hoặc bị lỗi.": @"%lu files were invalid or damaged.",
+        @"%lu tệp WOFF2 chưa được hỗ trợ — hãy đổi sang TTF, OTF hoặc WOFF.": @"%lu WOFF2 files are not supported — convert them to TTF, OTF or WOFF.",
+        @"Không tìm thấy phông chữ hợp lệ (TTF, OTF, TTC, OTC, WOFF, DFONT hoặc ZIP).": @"No valid fonts found (TTF, OTF, TTC, OTC, WOFF, DFONT or ZIP).",
+        @"Không dùng được phông này": @"This font can't be used",
+        @"Phông chữ này chưa sẵn sàng trên thiết bị.": @"This font is not available on the device yet.",
+        @"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.": @"Dimmed: no action available. B/I/U light up when the selection is formatted. TrollPad moves shortcuts to the suggestion bar.\nEnable either Kayoko or CopyLog; its button sits at the right of the dock.",
+        @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
+        @"Nhập phông chữ…": @"Import font…",
+        @"Chọn tệp OTF, TTF hoặc TTC trong Tệp": @"Choose an OTF, TTF or TTC file from Files",
         @"Chạy nền (Keep-Alive)": @"Background running (Keep-Alive)",
         @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.": @"Keeps the app active in the background or when the screen is locked.",
         @"Giữ ứng dụng hoạt động khi chạy nền (khai báo tự động).": @"Keeps the app active in the background (auto-declared).",
@@ -791,6 +554,7 @@ static NSDictionary *AACLangEnglish(void) {
         @"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.": @"Fully close and reopen the app to apply the font.",
         @"Đã hiểu": @"Got it",
         @"Không nhập được": @"Could not import",
+        @"Tệp không phải phông chữ hợp lệ (OTF, TTF, TTC).": @"The file is not a valid font (OTF, TTF, TTC).",
         @"Đóng": @"Close",
         @"Xoá lịch sử bảng tạm": @"Clear clipboard history",
         @"Lịch sử chỉ lưu trong ứng dụng này.": @"History is only stored in this app.",
@@ -907,6 +671,424 @@ static void AACLangInit(void) {
     gLangCode = c.length ? c : @"vi";
     gLangTable = AACLangLoadTable(gLangCode);
 }
+
+// ======================= Quản lý phông chữ =======================
+// Hỗ trợ: TTF, OTF, TTC, OTC, DFONT (CoreText đọc trực tiếp), WOFF (tự đổi sang TTF/OTF), ZIP chứa phông. Nhận diện theo nội dung tệp, không chỉ theo đuôi.
+typedef size_t (*AACDecodeFn)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
+
+// Giải nén deflate thô bằng libcompression của hệ thống (COMPRESSION_ZLIB = 0x205), nạp lúc chạy nên không cần thêm thư viện khi build.
+static size_t AACInflateRaw(const uint8_t *src, size_t sl, uint8_t *dst, size_t dl) {
+    static AACDecodeFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY);
+        fn = (AACDecodeFn)dlsym(h ? h : RTLD_DEFAULT, "compression_decode_buffer");
+    });
+    if (!fn || !src || !dst || !sl || !dl) return 0;
+    return fn(dst, dl, src, sl, NULL, 0x205);
+}
+
+// AACCORE-BEGIN
+#define AAC_MAX_FONT_BYTES (256u * 1024u * 1024u)
+
+static inline uint32_t AACBE32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]; }
+static inline uint16_t AACBE16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]); }
+static inline uint32_t AACLE32(const uint8_t *p) { return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]; }
+static inline uint16_t AACLE16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[1] << 8) | (uint16_t)p[0]); }
+
+// WOFF 1.0 -> SFNT (TTF/OTF). Trả về bộ đệm malloc hoặc NULL nếu tệp hỏng.
+static uint8_t *AACWoffToSfnt(const uint8_t *w, size_t n, size_t *outLen) {
+    if (!w || n < 44 || AACBE32(w) != 0x774F4646u) return NULL;
+    uint32_t flavor = AACBE32(w + 4);
+    uint32_t nt = AACBE16(w + 12);
+    if (nt == 0 || nt > 512 || n < 44 + (size_t)nt * 20) return NULL;
+    size_t hdr = 12 + (size_t)nt * 16;
+    size_t total = hdr;
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint8_t *e = w + 44 + (size_t)i * 20;
+        uint32_t off = AACBE32(e + 4), cl = AACBE32(e + 8), ol = AACBE32(e + 12);
+        if (cl > ol || ol > AAC_MAX_FONT_BYTES) return NULL;
+        if ((uint64_t)off + (uint64_t)cl > (uint64_t)n) return NULL;
+        total += ((size_t)ol + 3) & ~(size_t)3;
+        if (total > AAC_MAX_FONT_BYTES) return NULL;
+    }
+    uint8_t *buf = (uint8_t *)calloc(1, total);
+    if (!buf) return NULL;
+    uint32_t sel = 0;
+    while ((2u << sel) <= nt) sel++;
+    uint32_t range = (1u << sel) * 16u;
+    buf[0] = (uint8_t)(flavor >> 24); buf[1] = (uint8_t)(flavor >> 16); buf[2] = (uint8_t)(flavor >> 8); buf[3] = (uint8_t)flavor;
+    buf[4] = (uint8_t)(nt >> 8); buf[5] = (uint8_t)nt;
+    buf[6] = (uint8_t)(range >> 8); buf[7] = (uint8_t)range;
+    buf[8] = (uint8_t)(sel >> 8); buf[9] = (uint8_t)sel;
+    uint32_t shift = nt * 16u - range;
+    buf[10] = (uint8_t)(shift >> 8); buf[11] = (uint8_t)shift;
+    size_t cur = hdr;
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint8_t *e = w + 44 + (size_t)i * 20;
+        uint32_t off = AACBE32(e + 4), cl = AACBE32(e + 8), ol = AACBE32(e + 12);
+        uint8_t *rec = buf + 12 + (size_t)i * 16;
+        memcpy(rec, e, 4);
+        memcpy(rec + 4, e + 16, 4);
+        rec[8] = (uint8_t)(cur >> 24); rec[9] = (uint8_t)(cur >> 16); rec[10] = (uint8_t)(cur >> 8); rec[11] = (uint8_t)cur;
+        rec[12] = (uint8_t)(ol >> 24); rec[13] = (uint8_t)(ol >> 16); rec[14] = (uint8_t)(ol >> 8); rec[15] = (uint8_t)ol;
+        if (ol) {
+            if (cl == ol) {
+                memcpy(buf + cur, w + off, ol);
+            } else {
+                // zlib: 2 byte đầu + deflate + 4 byte adler32; AACInflateRaw chỉ nhận deflate thô.
+                size_t got = 0;
+                if (cl > 6) got = AACInflateRaw(w + off + 2, cl - 6, buf + cur, ol);
+                if (got != ol && cl > 2) got = AACInflateRaw(w + off + 2, cl - 2, buf + cur, ol);
+                if (got != ol) { free(buf); return NULL; }
+            }
+        }
+        cur += ((size_t)ol + 3) & ~(size_t)3;
+    }
+    if (outLen) *outLen = total;
+    return buf;
+}
+
+typedef struct { uint16_t method, flags; uint32_t csize, usize, lho; const uint8_t *name; uint16_t nlen; } AACZipEnt;
+
+// Tìm danh mục trung tâm của ZIP. Trả về số mục (0 nếu không phải ZIP hợp lệ).
+static size_t AACZipOpen(const uint8_t *z, size_t n, size_t *cdPos) {
+    if (!z || n < 22) return 0;
+    size_t lo = n > 22 + 65535 ? n - 22 - 65535 : 0;
+    for (size_t i = n - 22 + 1; i-- > lo;) {
+        if (AACLE32(z + i) == 0x06054B50u) {
+            size_t cnt = AACLE16(z + i + 10);
+            uint32_t cdSize = AACLE32(z + i + 12), cdOff = AACLE32(z + i + 16);
+            if ((uint64_t)cdOff + cdSize > (uint64_t)n) return 0;
+            if (cdPos) *cdPos = cdOff;
+            return cnt;
+        }
+    }
+    return 0;
+}
+
+static int AACZipNext(const uint8_t *z, size_t n, size_t *pos, AACZipEnt *e) {
+    size_t p = *pos;
+    if (p + 46 > n || AACLE32(z + p) != 0x02014B50u) return 0;
+    e->flags = AACLE16(z + p + 8);
+    e->method = AACLE16(z + p + 10);
+    e->csize = AACLE32(z + p + 20);
+    e->usize = AACLE32(z + p + 24);
+    e->nlen = AACLE16(z + p + 28);
+    uint16_t xl = AACLE16(z + p + 30), cl = AACLE16(z + p + 32);
+    e->lho = AACLE32(z + p + 42);
+    if (p + 46 + (size_t)e->nlen + xl + cl > n) return 0;
+    e->name = z + p + 46;
+    *pos = p + 46 + (size_t)e->nlen + xl + cl;
+    return 1;
+}
+
+static uint8_t *AACZipExtract(const uint8_t *z, size_t n, const AACZipEnt *e, size_t *outLen) {
+    if ((e->flags & 1) || e->usize == 0 || e->usize > AAC_MAX_FONT_BYTES) return NULL;
+    if ((uint64_t)e->lho + 30 > (uint64_t)n || AACLE32(z + e->lho) != 0x04034B50u) return NULL;
+    uint64_t ds = (uint64_t)e->lho + 30 + AACLE16(z + e->lho + 26) + AACLE16(z + e->lho + 28);
+    if (ds + e->csize > (uint64_t)n) return NULL;
+    uint8_t *buf = (uint8_t *)malloc(e->usize);
+    if (!buf) return NULL;
+    if (e->method == 0 && e->csize == e->usize) {
+        memcpy(buf, z + ds, e->usize);
+    } else if (e->method == 8) {
+        if (AACInflateRaw(z + ds, e->csize, buf, e->usize) != e->usize) { free(buf); return NULL; }
+    } else { free(buf); return NULL; }
+    if (outLen) *outLen = e->usize;
+    return buf;
+}
+// AACCORE-END
+
+@interface AACFontFace : NSObject
+@property (nonatomic, copy) NSString *file;
+@property (nonatomic, copy) NSString *ps;
+@property (nonatomic, copy) NSString *family;
+@property (nonatomic, copy) NSString *style;
+@property (nonatomic) int rank;
+@end
+@implementation AACFontFace
+@end
+
+@interface AACFontFamily : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) NSMutableArray<AACFontFace *> *faces;
+@end
+@implementation AACFontFamily
+@end
+
+typedef struct { NSUInteger saved, bad, woff2; } AACImpStat;
+
+static BOOL AACFontExtOK(NSString *e) {
+    static NSSet *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [NSSet setWithArray:@[@"ttf", @"otf", @"ttc", @"otc", @"woff", @"woff2", @"dfont", @"zip"]]; });
+    return [s containsObject:e];
+}
+
+static NSString *AACCTDescStr(CTFontDescriptorRef d, CFStringRef attr) {
+    CFTypeRef v = CTFontDescriptorCopyAttribute(d, attr);
+    NSString *s = nil;
+    if (v) {
+        if (CFGetTypeID(v) == CFStringGetTypeID()) s = [(__bridge NSString *)v copy];
+        CFRelease(v);
+    }
+    return s;
+}
+
+static int AACStyleRank(NSString *style) {
+    NSString *l = style.lowercaseString;
+    static const struct { const char *k; int w; } t[] = {
+        {"hairline", 100}, {"thin", 100}, {"extralight", 200}, {"extra light", 200}, {"ultralight", 200}, {"ultra light", 200},
+        {"semilight", 300}, {"light", 300}, {"semibold", 600}, {"semi bold", 600}, {"demibold", 600}, {"demi", 600},
+        {"medium", 500}, {"extrabold", 800}, {"extra bold", 800}, {"ultrabold", 800}, {"ultra bold", 800},
+        {"bold", 700}, {"heavy", 900}, {"black", 900}
+    };
+    int w = 400;
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if ([l containsString:[NSString stringWithUTF8String:t[i].k]]) { w = t[i].w; break; }
+    }
+    BOOL it = [l containsString:@"italic"] || [l containsString:@"oblique"];
+    return w * 2 + (it ? 1 : 0);
+}
+
+static NSMutableDictionary<NSString *, NSArray *> *gFaceCache;
+static NSMutableDictionary<NSString *, NSString *> *gFaceStamp;
+
+static void AACFacesInvalidate(NSString *path) {
+    @synchronized ([NSFileManager class]) {
+        [gFaceCache removeObjectForKey:path];
+        [gFaceStamp removeObjectForKey:path];
+    }
+}
+
+// Đọc danh sách kiểu (face) trong một tệp phông; có nhớ đệm theo kích thước và ngày sửa.
+static NSArray<AACFontFace *> *AACFacesForPath(NSString *path) {
+    if (!path.length) return @[];
+    NSDictionary *at = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSString *stamp = [NSString stringWithFormat:@"%llu-%.3f", at.fileSize, at.fileModificationDate.timeIntervalSince1970];
+    @synchronized ([NSFileManager class]) {
+        if (!gFaceCache) { gFaceCache = [NSMutableDictionary new]; gFaceStamp = [NSMutableDictionary new]; }
+        NSArray *hit = gFaceCache[path];
+        if (hit && [gFaceStamp[path] isEqualToString:stamp]) return hit;
+    }
+    NSMutableArray<AACFontFace *> *r = [NSMutableArray array];
+    AACCTDescFn fn = (AACCTDescFn)dlsym(RTLD_DEFAULT, "CTFontManagerCreateFontDescriptorsFromURL");
+    CFArrayRef arr = fn ? fn((__bridge CFURLRef)[NSURL fileURLWithPath:path]) : NULL;
+    if (arr) {
+        for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+            CTFontDescriptorRef d = (CTFontDescriptorRef)CFArrayGetValueAtIndex(arr, i);
+            NSString *ps = AACCTDescStr(d, kCTFontNameAttribute);
+            if (!ps.length) continue;
+            AACFontFace *f = [AACFontFace new];
+            f.file = path.lastPathComponent;
+            f.ps = ps;
+            NSString *fam = AACCTDescStr(d, kCTFontFamilyNameAttribute);
+            f.family = fam.length ? fam : ps;
+            NSString *st = AACCTDescStr(d, kCTFontStyleNameAttribute);
+            f.style = st.length ? st : @"Regular";
+            f.rank = AACStyleRank(f.style);
+            [r addObject:f];
+        }
+        CFRelease(arr);
+    }
+    @synchronized ([NSFileManager class]) {
+        gFaceCache[path] = r;
+        gFaceStamp[path] = stamp;
+    }
+    return r;
+}
+
+static NSArray<AACFontFamily *> *AACFontFamilies(void) {
+    NSMutableDictionary<NSString *, AACFontFamily *> *map = [NSMutableDictionary dictionary];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSString *dir = AACFontsDir();
+    for (NSString *file in AACFontFiles()) {
+        for (AACFontFace *f in AACFacesForPath([dir stringByAppendingPathComponent:file])) {
+            if ([seen containsObject:f.ps.lowercaseString]) continue;
+            [seen addObject:f.ps.lowercaseString];
+            NSString *k = f.family.lowercaseString;
+            AACFontFamily *fam = map[k];
+            if (!fam) { fam = [AACFontFamily new]; fam.name = f.family; fam.faces = [NSMutableArray array]; map[k] = fam; }
+            [fam.faces addObject:f];
+        }
+    }
+    NSArray *all = [map.allValues sortedArrayUsingComparator:^NSComparisonResult(AACFontFamily *a, AACFontFamily *b) {
+        return [a.name localizedCaseInsensitiveCompare:b.name];
+    }];
+    for (AACFontFamily *fam in all) {
+        [fam.faces sortUsingComparator:^NSComparisonResult(AACFontFace *a, AACFontFace *b) {
+            if (a.rank != b.rank) return a.rank < b.rank ? NSOrderedAscending : NSOrderedDescending;
+            return [a.style localizedCaseInsensitiveCompare:b.style];
+        }];
+    }
+    return all;
+}
+
+static AACFontFace *AACFamilyRepFace(AACFontFamily *fam) {
+    AACFontFace *best = nil;
+    int bd = INT_MAX;
+    for (AACFontFace *f in fam.faces) {
+        int d = abs(f.rank - 800);
+        if (d < bd) { bd = d; best = f; }
+    }
+    return best ? best : fam.faces.firstObject;
+}
+
+// Đăng ký mọi phông đã thêm để xem trước trong trình quản lý (chỉ trong tiến trình hiện tại, mỗi tệp một lần).
+static void AACFontRegisterAll(void) {
+    static NSMutableSet *done;
+    NSString *dir = AACFontsDir();
+    @synchronized ([NSFileManager class]) {
+        if (!done) done = [NSMutableSet new];
+        for (NSString *f in AACFontFiles()) {
+            if ([done containsObject:f]) continue;
+            [done addObject:f];
+            AACFontRegister([dir stringByAppendingPathComponent:f]);
+        }
+    }
+}
+
+static UIFont *AACPreviewFont(NSString *ps, CGFloat size) {
+    if (!ps.length) return nil;
+    AAC_FONT_INNER_SCOPE;
+    return [UIFont fontWithName:ps size:size];
+}
+
+static NSString *AACFontSelectedPS(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *ps = [d stringForKey:kFontPSKey];
+    if (ps.length) return ps;
+    NSString *file = [d stringForKey:kFontFileKey].lastPathComponent;
+    if (file.length) return AACFacesForPath([AACFontsDir() stringByAppendingPathComponent:file]).firstObject.ps;
+    return nil;
+}
+
+static void AACFontSelect(NSString *file, NSString *ps) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:ps forKey:kFontPSKey];
+    if (file.length) [d setObject:file forKey:kFontFileKey]; else [d removeObjectForKey:kFontFileKey];
+    [d setBool:YES forKey:kFontOnKey];
+}
+
+// Tên phông đang dùng để hiển thị; trả về nil khi chưa bật hoặc chưa chọn.
+static NSString *AACFontCurrentTitle(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if (![d boolForKey:kFontOnKey]) return nil;
+    NSString *ps = AACFontSelectedPS();
+    if (!ps.length) return nil;
+    for (AACFontFamily *fam in AACFontFamilies()) {
+        for (AACFontFace *f in fam.faces) if ([f.ps isEqualToString:ps]) return [NSString stringWithFormat:@"%@ %@", fam.name, f.style];
+    }
+    UIFont *f = AACPreviewFont(ps, 12);
+    if (!f) return nil;
+    return [NSString stringWithFormat:@"%@ · %@", f.familyName ?: ps, ps];
+}
+
+// ---- Nhập phông
+static NSString *AACUniqueFontName(NSString *name, NSMutableSet *used) {
+    NSString *base = name.stringByDeletingPathExtension;
+    NSString *ext = name.pathExtension;
+    NSString *n = name;
+    int i = 2;
+    while ([used containsObject:n.lowercaseString]) n = [NSString stringWithFormat:@"%@ %d.%@", base, i++, ext];
+    [used addObject:n.lowercaseString];
+    return n;
+}
+
+static void AACImportBytes(NSData *data, NSString *name, NSMutableSet *used, AACImpStat *st, int depth) {
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    size_t n = data.length;
+    if (n < 16) { st->bad++; return; }
+    uint32_t tag = AACBE32(b);
+    NSString *ext = name.pathExtension.lowercaseString;
+    NSString *base = name.lastPathComponent.stringByDeletingPathExtension;
+    if (!base.length) base = @"Font";
+
+    if (tag == 0x504B0304u) {
+        if (depth >= 2) return;
+        size_t pos = 0;
+        size_t cnt = AACZipOpen(b, n, &pos);
+        AACZipEnt e;
+        for (size_t i = 0; i < cnt && AACZipNext(b, n, &pos, &e); i++) {
+            @autoreleasepool {
+                NSString *en = [[NSString alloc] initWithBytes:e.name length:e.nlen encoding:NSUTF8StringEncoding];
+                if (!en.length) en = [[NSString alloc] initWithBytes:e.name length:e.nlen encoding:NSISOLatin1StringEncoding];
+                if (!en.length || [en hasSuffix:@"/"] || [en hasPrefix:@"__MACOSX"] || [en.lastPathComponent hasPrefix:@"."]) continue;
+                if (!AACFontExtOK(en.pathExtension.lowercaseString)) continue;
+                size_t len = 0;
+                uint8_t *buf = AACZipExtract(b, n, &e, &len);
+                if (!buf) { st->bad++; continue; }
+                NSData *d = [NSData dataWithBytesNoCopy:buf length:len freeWhenDone:YES];
+                AACImportBytes(d, en.lastPathComponent, used, st, depth + 1);
+            }
+        }
+        return;
+    }
+
+    NSData *out = nil;
+    NSString *oext = nil;
+    if (tag == 0x774F4646u) {
+        size_t ol = 0;
+        uint8_t *buf = AACWoffToSfnt(b, n, &ol);
+        if (!buf) { st->bad++; return; }
+        out = [NSData dataWithBytesNoCopy:buf length:ol freeWhenDone:YES];
+        oext = (AACBE32(b + 4) == 0x4F54544Fu) ? @"otf" : @"ttf";
+    } else if (tag == 0x774F4632u) {
+        st->woff2++;
+        return;
+    } else if (tag == 0x00010000u || tag == 0x74727565u || tag == 0x4F54544Fu || tag == 0x74746366u || tag == 0x74797031u) {
+        out = data;
+        if ([ext isEqualToString:@"ttf"] || [ext isEqualToString:@"otf"] || [ext isEqualToString:@"ttc"] || [ext isEqualToString:@"otc"]) oext = ext;
+        else oext = (tag == 0x4F54544Fu) ? @"otf" : (tag == 0x74746366u ? @"ttc" : @"ttf");
+    } else if ([ext isEqualToString:@"dfont"]) {
+        out = data;
+        oext = @"dfont";
+    } else {
+        st->bad++;
+        return;
+    }
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *fn = AACUniqueFontName([base stringByAppendingPathExtension:oext], used);
+    NSString *dest = [AACFontsDir() stringByAppendingPathComponent:fn];
+    [fm removeItemAtPath:dest error:nil];
+    AACFacesInvalidate(dest);
+    if (![out writeToFile:dest atomically:YES]) { st->bad++; return; }
+    if (AACFacesForPath(dest).count == 0) {
+        [fm removeItemAtPath:dest error:nil];
+        AACFacesInvalidate(dest);
+        st->bad++;
+        return;
+    }
+    AACFontRegister(dest);
+    st->saved++;
+}
+
+static void AACImportFolder(NSURL *folder, NSMutableSet *used, AACImpStat *st) {
+    NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtURL:folder
+        includingPropertiesForKeys:@[NSURLIsRegularFileKey]
+        options:NSDirectoryEnumerationSkipsHiddenFiles
+        errorHandler:^BOOL(NSURL *u, NSError *e) { return YES; }];
+    for (NSURL *u in en) {
+        @autoreleasepool {
+            NSNumber *reg = nil;
+            [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
+            if (!reg.boolValue || !AACFontExtOK(u.pathExtension.lowercaseString)) continue;
+            NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+            if (!d) { st->bad++; continue; }
+            AACImportBytes(d, u.lastPathComponent, used, st, 0);
+        }
+    }
+}
+
+static void AACFontNotice(UIViewController *vc) {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
+        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
+    [vc presentViewController:ac animated:YES completion:nil];
+}
+
 
 static NSArray<NSDictionary *> *AACLangCustom(void) {
     id a = [NSUserDefaults.standardUserDefaults objectForKey:kLangCustomKey];
@@ -5337,235 +5519,59 @@ static BOOL HostDeclaresAudioRaw(void) {
 
 @end
 
-// ---- Màn hình "Quản lý phông chữ".
-static void AACFontNotice(UIViewController *vc) {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
-        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
-    [vc presentViewController:ac animated:YES completion:nil];
-}
-
-static void AACFontClearSelection(void) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d removeObjectForKey:kFontSelKey];
-    [d removeObjectForKey:kFontFileKey];
-    [d setBool:NO forKey:kFontOnKey];
-}
-
-// Xoá một họ phông. Với phông đã cài chỉ bỏ khỏi danh sách; với tệp thì xoá tệp chứa họ đó.
-static void AACFontRemoveFamily(NSString *family, BOOL installed) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if (installed) {
-        NSMutableArray *a = [([d stringArrayForKey:kFontSysKey] ?: @[]) mutableCopy];
-        [a removeObject:family];
-        [d setObject:a forKey:kFontSysKey];
-    } else {
-        for (NSString *file in AACFontFiles()) {
-            for (NSDictionary *face in AACFileFaces(file)) {
-                if ([face[@"fam"] isEqualToString:family]) {
-                    [NSFileManager.defaultManager removeItemAtPath:[AACFontsDir() stringByAppendingPathComponent:file] error:nil];
-                    break;
-                }
-            }
-        }
-    }
-    if ([[d dictionaryForKey:kFontSelKey][@"family"] isEqual:family]) AACFontClearSelection();
-}
-
-// Hiện hộp thoại khi màn hình đã rảnh (picker đang đóng thì presentViewController bị bỏ qua âm thầm).
-static void AACPresentLater(UIViewController *host, UIViewController *vc, int tries) {
-    if (!host || !vc) return;
-    if (host.presentedViewController && tries > 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            AACPresentLater(host, vc, tries - 1);
-        });
-        return;
-    }
-    [host presentViewController:vc animated:YES completion:nil];
-}
-
-// Chép một tệp vào kho phông. Trùng tên nhưng khác nội dung thì đổi tên, không ghi đè.
-// Nhận TTF/OTF/TTC/OTC/dfont trực tiếp; WOFF được đổi sang TTF/OTF. WOFF2 chưa hỗ trợ.
-static BOOL AACFontStore(NSString *srcPath, NSString *name) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *ext = name.pathExtension.lowercaseString ?: @"";
-    NSString *kind = AACFontSniff(srcPath);
-    if (!kind) {
-        if (!AACFontExtOK(ext)) return NO;
-        kind = ext;
-    }
-    if ([kind isEqualToString:@"woff2"]) return NO;
-    NSData *conv = nil;
-    NSString *outExt = kind;
-    if ([kind isEqualToString:@"woff"]) {
-        NSData *raw = [NSData dataWithContentsOfFile:srcPath options:NSDataReadingMappedIfSafe error:nil];
-        size_t ol = 0;
-        uint32_t fl = 0;
-        uint8_t *buf = raw.length ? AACWoffToSfnt((const uint8_t *)raw.bytes, raw.length, AACZlibUncompress(), &ol, &fl) : NULL;
-        if (!buf) return NO;
-        conv = [NSData dataWithBytesNoCopy:buf length:ol freeWhenDone:YES];
-        outExt = (fl == 0x4F54544Fu) ? @"otf" : @"ttf";
-    }
-    NSString *base = name.stringByDeletingPathExtension;
-    if (!base.length) base = @"font";
-    NSString *dir = AACFontsDir();
-    NSString *dest = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:outExt]];
-    for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
-        BOOL same = conv ? [conv isEqualToData:[NSData dataWithContentsOfFile:dest]]
-                         : [fm contentsEqualAtPath:dest andPath:srcPath];
-        if (same) return YES;
-        dest = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, outExt]];
-    }
-    if (conv) {
-        if (![conv writeToFile:dest atomically:YES]) return NO;
-    } else if (![fm copyItemAtPath:srcPath toPath:dest error:nil]) {
-        return NO;
-    }
-    if (!AACFontPSName(dest).length) { [fm removeItemAtPath:dest error:nil]; return NO; }
-    return YES;
-}
-
-static BOOL AACFontImportFile(NSURL *u) {
-    __block BOOL result = NO;
-    __block BOOL ran = NO;
-    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-    [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *src) {
-        ran = YES;
-        result = AACFontStore(src.path, u.lastPathComponent);
-    }];
-    if (!ran) result = AACFontStore(u.path, u.lastPathComponent);   // phối hợp truy cập thất bại: đọc thẳng
-    return result;
-}
-
-// Nhập tệp hoặc cả thư mục (quét mọi thư mục con).
-static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
-    BOOL sec = [u startAccessingSecurityScopedResource];
-    BOOL isDir = NO;
-    [NSFileManager.defaultManager fileExistsAtPath:u.path isDirectory:&isDir];
-    if (!isDir) {
-        NSNumber *n = nil;
-        if ([u getResourceValue:&n forKey:NSURLIsDirectoryKey error:nil]) isDir = n.boolValue;
-    }
-    if (isDir) {
-        NSMutableArray<NSURL *> *found = [NSMutableArray array];
-        void (^scan)(NSURL *) = ^(NSURL *dir) {
-            NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:dir
-                includingPropertiesForKeys:nil options:0
-                errorHandler:^BOOL(NSURL *url, NSError *err) { return YES; }];
-            for (NSURL *child in en) {
-                NSString *n = child.lastPathComponent;
-                if ([n hasPrefix:@"._"]) continue;
-                NSURL *file = child;
-                // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-                if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"] && n.length > 8) {
-                    NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-                    file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
-                }
-                if (AACFontExtOK(file.pathExtension)) [found addObject:file];
-            }
-        };
-        __block BOOL ran = NO;
-        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *dir) { ran = YES; scan(dir); }];
-        if (!ran) scan(u);
-        for (NSURL *f in found) {
-            @autoreleasepool {
-                if (AACFontImportFile(f)) (*good)++; else (*bad)++;
-            }
-        }
-    } else {
-        if (AACFontImportFile(u)) (*good)++; else (*bad)++;
-    }
-    if (sec) [u stopAccessingSecurityScopedResource];
-}
-
+// ======================= Giao diện quản lý phông chữ =======================
 @interface AACFontFamilyVC : UITableViewController
-@property (nonatomic, copy) NSString *family;
-@property (nonatomic, copy) NSArray<NSDictionary *> *faces;
-@property (nonatomic) BOOL installed;
-@property (nonatomic, copy) void (^onChange)(void);
+@property (nonatomic, strong) AACFontFamily *family;
 @end
 
 @implementation AACFontFamilyVC
 
-- (void)closeSheet {
-    void (^cb)(void) = self.onChange;
-    UIViewController *top = self.navigationController ?: self;
-    [top dismissViewControllerAnimated:YES completion:^{ if (cb) cb(); }];
-}
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.family;
+    self.title = self.family.name;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeSheet)];
-    for (NSDictionary *f in self.faces) {
-        if (f[@"f"]) AACFontRegister([AACFontsDir() stringByAppendingPathComponent:f[@"f"]]);
-    }
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 60;
+    AACFontRegisterAll();
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? 1 + (NSInteger)self.faces.count : 1; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 0 ? AACL(@"Kiểu chữ") : nil; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.family.faces.count; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    return AACL(@"Chạm một kiểu để dùng. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.");
+}
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    if (ip.section == 1) {
-        c.textLabel.text = AACL(@"Xoá phông chữ này");
-        c.textLabel.textColor = UIColor.systemRedColor;
-        return c;
-    }
-    NSDictionary *sel = [NSUserDefaults.standardUserDefaults dictionaryForKey:kFontSelKey];
-    BOOL active = [NSUserDefaults.standardUserDefaults boolForKey:kFontOnKey] && [sel[@"family"] isEqual:self.family];
-    NSString *face = @"";
-    if (ip.row == 0) {
-        c.textLabel.text = AACL(@"Tự động theo độ đậm");
-    } else {
-        NSDictionary *f = self.faces[(NSUInteger)(ip.row - 1)];
-        face = f[@"n"];
-        c.textLabel.text = f[@"s"];
-        UIFont *preview = AACFontRaw(face, 17);
-        if (preview) c.textLabel.font = preview;
-    }
-    if (active && [(sel[@"face"] ?: @"") isEqual:face]) c.accessoryType = UITableViewCellAccessoryCheckmark;
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    AACFontFace *f = self.family.faces[(NSUInteger)ip.row];
+    c.textLabel.text = f.style;
+    UIFont *pf = AACPreviewFont(f.ps, 19);
+    if (pf) c.textLabel.font = pf;
+    c.detailTextLabel.text = f.ps;
+    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    BOOL on = [NSUserDefaults.standardUserDefaults boolForKey:kFontOnKey];
+    c.accessoryType = (on && [AACFontSelectedPS() isEqualToString:f.ps]) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return c;
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section == 1) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Xoá phông chữ này")
-            message:self.family preferredStyle:UIAlertControllerStyleAlert];
-        __weak AACFontFamilyVC *weakSelf = self;
-        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
-        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            AACFontFamilyVC *me = weakSelf;
-            if (!me) return;
-            AACFontRemoveFamily(me.family, me.installed);
-            [me closeSheet];
-        }]];
-        [self presentViewController:ac animated:YES completion:nil];
-        return;
-    }
-    NSString *face = ip.row == 0 ? @"" : self.faces[(NSUInteger)(ip.row - 1)][@"n"];
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d setObject:@{ @"family": self.family, @"face": face, @"faces": self.faces } forKey:kFontSelKey];
-    [d removeObjectForKey:kFontFileKey];
-    [d setBool:YES forKey:kFontOnKey];
+    if ((NSUInteger)ip.row >= self.family.faces.count) return;
+    AACFontFace *f = self.family.faces[(NSUInteger)ip.row];
+    AACFontSelect(f.file, f.ps);
     [tv reloadData];
-    if (self.onChange) self.onChange();
     AACFontNotice(self);
 }
 
 @end
 
 @interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate>
-@property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSDictionary *> *> *families;
-@property (nonatomic, copy) NSArray<NSString *> *fileNames;
-@property (nonatomic, copy) NSArray<NSString *> *sysNames;
-@property (nonatomic) BOOL hadLargeTitles;
-@property (nonatomic) BOOL busy;
+@property (nonatomic, copy) NSArray<AACFontFamily *> *families;
+@property (nonatomic, copy) NSArray<NSNumber *> *kinds; // 0 = đang dùng, 1 = từ tệp, 2 = thêm
+@property (nonatomic) NSInteger pickMode;               // 0 = tệp, 1 = thư mục
+@property (nonatomic) BOOL aacPrevLarge;
 @end
 
 @implementation AACFontManagerVC
@@ -5575,190 +5581,272 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = AACL(@"Quản lý phông chữ");
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 60;
-    self.hadLargeTitles = self.navigationController.navigationBar.prefersLargeTitles;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 64;
+    AACFontRegisterAll();
+    [self aacRebuild];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.navigationController.navigationBar.prefersLargeTitles = YES;
-    [self reloadFonts];
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    self.aacPrevLarge = bar.prefersLargeTitles;
+    bar.prefersLargeTitles = YES;
+    [self aacRebuild];
+    [self.tableView reloadData];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    if (self.isMovingFromParentViewController) self.navigationController.navigationBar.prefersLargeTitles = self.hadLargeTitles;
+    self.navigationController.navigationBar.prefersLargeTitles = self.aacPrevLarge;
 }
 
-- (void)reloadFonts {
-    self.families = AACFileFamilies();
-    self.fileNames = [self.families.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-    self.sysNames = [NSUserDefaults.standardUserDefaults stringArrayForKey:kFontSysKey] ?: @[];
-    [self.tableView reloadData];
-}
-
-// 0 = Từ Tệp, 1 = Đã cài, 2 = Thêm, 3 = Trống
-- (NSArray<NSNumber *> *)kinds {
-    NSMutableArray *k = [NSMutableArray array];
-    if (!self.fileNames.count && !self.sysNames.count) [k addObject:@3];
-    if (self.fileNames.count) [k addObject:@0];
-    if (self.sysNames.count) [k addObject:@1];
+- (void)aacRebuild {
+    self.families = AACFontFamilies();
+    NSMutableArray<NSNumber *> *k = [NSMutableArray array];
+    if (AACFontCurrentTitle().length) [k addObject:@0];
+    if (self.families.count) [k addObject:@1];
     [k addObject:@2];
-    return k;
+    self.kinds = k;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return (NSInteger)[self kinds].count; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    int kind = [[self kinds][(NSUInteger)s] intValue];
-    if (kind == 0) return (NSInteger)self.fileNames.count;
-    if (kind == 1) return (NSInteger)self.sysNames.count;
-    if (kind == 3) return 1;
-    return 3;
+- (NSInteger)aacKind:(NSInteger)section {
+    return (section >= 0 && (NSUInteger)section < self.kinds.count) ? self.kinds[(NSUInteger)section].integerValue : -1;
 }
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return (NSInteger)self.kinds.count; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    NSInteger k = [self aacKind:s];
+    if (k == 1) return (NSInteger)self.families.count;
+    if (k == 2) return 3;
+    return 1;
+}
+
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
-    int kind = [[self kinds][(NSUInteger)s] intValue];
-    if (kind == 3) return nil;
-    return kind == 0 ? AACL(@"Từ Tệp") : (kind == 1 ? AACL(@"Đã cài") : AACL(@"Thêm"));
+    NSInteger k = [self aacKind:s];
+    if (k == 0) return AACL(@"Đang dùng").localizedUppercaseString;
+    if (k == 1) return AACL(@"Từ tệp").localizedUppercaseString;
+    return AACL(@"Thêm").localizedUppercaseString;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    if ([self aacKind:s] != 2) return nil;
+    return AACL(@"Vuốt trái để xoá phông chữ đã thêm. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    int kind = [[self kinds][(NSUInteger)ip.section] intValue];
+    NSInteger k = [self aacKind:ip.section];
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    if (kind == 3) {
-        c.textLabel.text = AACL(@"Bạn chưa thêm phông chữ nào.");
-        c.textLabel.textColor = UIColor.secondaryLabelColor;
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        return c;
-    }
-    if (kind == 2) {
-        NSArray *titles = @[AACL(@"Chọn từ phông chữ đã cài…"), AACL(@"Thêm từ Tệp…"), AACL(@"Thêm từ Thư mục…")];
-        c.textLabel.text = titles[(NSUInteger)ip.row];
-        return c;
-    }
-    NSString *fam = (kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row];
-    NSArray<NSDictionary *> *faces = kind == 0 ? self.families[fam] : AACInstalledFaces(fam);
-    NSString *regular = AACNearestFace(faces, 3, NO);
-    if (kind == 0) {
-        for (NSDictionary *f in faces) {
-            if ([f[@"n"] isEqual:regular]) AACFontRegister([AACFontsDir() stringByAppendingPathComponent:f[@"f"]]);
-        }
-    }
-    c.textLabel.text = fam;
-    UIFont *preview = AACFontRaw(regular, 18);
-    if (preview) c.textLabel.font = preview;
-    NSString *sub = [NSString stringWithFormat:@"%@ · %lu %@", kind == 0 ? AACL(@"Đã thêm từ Tệp") : AACL(@"Phông đã cài"),
-                     (unsigned long)faces.count, AACL(@"kiểu")];
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if ([d boolForKey:kFontOnKey] && [[d dictionaryForKey:kFontSelKey][@"family"] isEqual:fam])
-        sub = [sub stringByAppendingFormat:@" · %@", AACL(@"Đang dùng")];
-    c.detailTextLabel.text = sub;
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return c;
+    if (k == 0) {
+        c.textLabel.text = AACFontCurrentTitle();
+        c.detailTextLabel.text = AACL(@"Chạm để dùng phông mặc định");
+        c.accessoryType = UITableViewCellAccessoryCheckmark;
+        return c;
+    }
+    if (k == 1) {
+        AACFontFamily *fam = ((NSUInteger)ip.row < self.families.count) ? self.families[(NSUInteger)ip.row] : nil;
+        if (!fam) return c;
+        c.textLabel.text = fam.name;
+        UIFont *pf = AACPreviewFont(AACFamilyRepFace(fam).ps, 20);
+        if (pf) c.textLabel.font = pf;
+        NSString *cur = [NSUserDefaults.standardUserDefaults boolForKey:kFontOnKey] ? AACFontSelectedPS() : nil;
+        BOOL active = NO;
+        for (AACFontFace *f in fam.faces) if (cur.length && [f.ps isEqualToString:cur]) { active = YES; break; }
+        NSString *fmt = active ? AACL(@"Đang dùng · %lu kiểu") : AACL(@"Đã thêm từ Tệp · %lu kiểu");
+        c.detailTextLabel.text = [NSString stringWithFormat:fmt, (unsigned long)fam.faces.count];
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return c;
+    }
+    UITableViewCell *a = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSArray *t = @[AACL(@"Chọn từ phông chữ đã cài…"), AACL(@"Thêm từ Tệp…"), AACL(@"Thêm từ Thư mục…")];
+    a.textLabel.text = (NSUInteger)ip.row < t.count ? t[(NSUInteger)ip.row] : nil;
+    return a;
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (self.busy) return;
-    int kind = [[self kinds][(NSUInteger)ip.section] intValue];
-    if (kind == 3) return;
-    if (kind == 2) {
-        if (ip.row == 0) [self pickInstalled];
-        else [self pickFolder:(ip.row == 2)];
-        return;
+    NSInteger k = [self aacKind:ip.section];
+    if (k == 0) {
+        [NSUserDefaults.standardUserDefaults setBool:NO forKey:kFontOnKey];
+        [self aacRebuild];
+        [tv reloadData];
+        AACFontNotice(self);
+    } else if (k == 1) {
+        if ((NSUInteger)ip.row >= self.families.count) return;
+        AACFontFamilyVC *vc = [AACFontFamilyVC new];
+        vc.family = self.families[(NSUInteger)ip.row];
+        [self.navigationController pushViewController:vc animated:YES];
+    } else if (k == 2) {
+        if (ip.row == 0) [self aacPickInstalled];
+        else [self aacPickFiles:(ip.row == 2)];
     }
-    AACFontFamilyVC *vc = [[AACFontFamilyVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    vc.family = (kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row];
-    vc.installed = (kind == 1);
-    vc.faces = kind == 0 ? self.families[vc.family] : AACInstalledFaces(vc.family);
-    __weak AACFontManagerVC *ws = self;
-    vc.onChange = ^{ [ws reloadFonts]; };
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
-    int k = [[self kinds][(NSUInteger)ip.section] intValue];
-    return !self.busy && k != 2 && k != 3;
-}
+- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip { return [self aacKind:ip.section] == 1; }
 
 - (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
-    if (style != UITableViewCellEditingStyleDelete) return;
-    int kind = [[self kinds][(NSUInteger)ip.section] intValue];
-    if (kind == 2 || kind == 3) return;
-    AACFontRemoveFamily((kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row], kind == 1);
-    [self reloadFonts];
+    if (style != UITableViewCellEditingStyleDelete || [self aacKind:ip.section] != 1 || (NSUInteger)ip.row >= self.families.count) return;
+    AACFontFamily *fam = self.families[(NSUInteger)ip.row];
+    NSString *dir = AACFontsDir();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *cur = AACFontSelectedPS();
+    NSMutableSet<NSString *> *mine = [NSMutableSet set];
+    for (AACFontFace *f in fam.faces) [mine addObject:f.file];
+    BOOL usedCur = NO;
+    for (NSString *file in mine) {
+        NSString *path = [dir stringByAppendingPathComponent:file];
+        BOOL only = YES; // tệp TTC chứa nhiều họ phông khác thì giữ lại
+        for (AACFontFace *f in AACFacesForPath(path)) {
+            if (![f.family.lowercaseString isEqualToString:fam.name.lowercaseString]) only = NO;
+            if (cur.length && [f.ps isEqualToString:cur]) usedCur = YES;
+        }
+        if (!only) continue;
+        [fm removeItemAtPath:path error:nil];
+        AACFacesInvalidate(path);
+    }
+    if (usedCur) {
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        [ud removeObjectForKey:kFontFileKey];
+        [ud removeObjectForKey:kFontPSKey];
+        [ud setBool:NO forKey:kFontOnKey];
+    }
+    [self aacRebuild];
+    [tv reloadData];
 }
 
-- (void)pickInstalled {
-    UIFontPickerViewController *p = [[UIFontPickerViewController alloc] init];
+// ---- Chọn từ phông chữ đã cài
+- (void)aacPickInstalled {
+    UIFontPickerViewControllerConfiguration *cfg = [UIFontPickerViewControllerConfiguration new];
+    cfg.includeFaces = YES;
+    UIFontPickerViewController *p = [[UIFontPickerViewController alloc] initWithConfiguration:cfg];
     p.delegate = self;
     [self presentViewController:p animated:YES completion:nil];
 }
 
 - (void)fontPickerViewControllerDidPickFont:(UIFontPickerViewController *)vc {
-    UIFontDescriptor *desc = vc.selectedFontDescriptor;
-    id fam = [desc objectForKey:UIFontDescriptorFamilyAttribute];
-    if (![fam isKindOfClass:NSString.class]) fam = AACFontRaw(desc.postscriptName, 12).familyName;
-    [vc dismissViewControllerAnimated:YES completion:nil];
-    if (![(NSString *)fam length] || ![UIFont fontNamesForFamilyName:fam].count) return;
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSMutableArray *a = [([d stringArrayForKey:kFontSysKey] ?: @[]) mutableCopy];
-    if (![a containsObject:fam]) [a addObject:fam];
-    [d setObject:a forKey:kFontSysKey];
-    [self reloadFonts];
+    UIFontDescriptor *fd = vc.selectedFontDescriptor;
+    [vc dismissViewControllerAnimated:YES completion:^{ [self aacApplyInstalled:fd]; }];
 }
 
-- (void)pickFolder:(BOOL)folder {
-    UIDocumentPickerViewController *p = nil;
-    if (@available(iOS 14.0, *)) {
-        // Thư mục: mở tại chỗ (asCopy NO). Tệp: nhận mọi loại, đuôi/chữ ký được kiểm khi nhập.
-        Class UT = NSClassFromString(@"UTType");
-        id (*send)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
-        id t = UT ? send(UT, NSSelectorFromString(@"typeWithIdentifier:"), folder ? @"public.folder" : @"public.item") : nil;
-        if (t) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[t] asCopy:!folder];
+- (void)fontPickerViewControllerDidCancel:(UIFontPickerViewController *)vc {
+    [vc dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)aacApplyInstalled:(UIFontDescriptor *)fd {
+    NSString *ps = fd.postscriptName;
+    if (!ps.length) {
+        id v = [fd objectForKey:UIFontDescriptorNameAttribute];
+        if ([v isKindOfClass:NSString.class]) ps = v;
     }
-    if (!p) {
+    BOOL ok = ps.length && AACPreviewFont(ps, 12) != nil;
+    if (!ok) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Không dùng được phông này")
+            message:AACL(@"Phông chữ này chưa sẵn sàng trên thiết bị.") preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    AACFontSelect(nil, ps);
+    [self aacRebuild];
+    [self.tableView reloadData];
+    AACFontNotice(self);
+}
+
+// ---- Thêm từ Tệp / Thư mục
+- (void)aacPickFiles:(BOOL)folder {
+    self.pickMode = folder ? 1 : 0;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        p = [[UIDocumentPickerViewController alloc]
-            initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
-                           inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+    UIDocumentPickerViewController *p = folder
+        ? [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.folder"] inMode:UIDocumentPickerModeOpen]
+        : [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.font", @"public.data", @"public.archive"] inMode:UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
-    }
     p.delegate = self;
-    // Chọn nhiều chỉ dùng cho tệp; với thư mục nó làm nút "Mở" không trả về gì.
-    p.allowsMultipleSelection = !folder;
+    if (!folder) p.allowsMultipleSelection = YES;
     [self presentViewController:p animated:YES completion:nil];
 }
 
+- (void)aacBusy:(BOOL)on {
+    UIView *host = self.navigationController.view ?: self.view;
+    [[host viewWithTag:7390] removeFromSuperview];
+    if (!on) return;
+    UIView *ov = [[UIView alloc] initWithFrame:host.bounds];
+    ov.tag = 7390;
+    ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+    UIActivityIndicatorView *sp = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    sp.translatesAutoresizingMaskIntoConstraints = NO;
+    [sp startAnimating];
+    UILabel *lb = [UILabel new];
+    lb.translatesAutoresizingMaskIntoConstraints = NO;
+    lb.text = AACL(@"Đang nhập phông chữ…");
+    lb.textColor = UIColor.labelColor;
+    lb.font = [UIFont systemFontOfSize:15];
+    UIView *box = [UIView new];
+    box.translatesAutoresizingMaskIntoConstraints = NO;
+    box.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    box.layer.cornerRadius = 14;
+    [box addSubview:sp];
+    [box addSubview:lb];
+    [ov addSubview:box];
+    [NSLayoutConstraint activateConstraints:@[
+        [box.centerXAnchor constraintEqualToAnchor:ov.centerXAnchor],
+        [box.centerYAnchor constraintEqualToAnchor:ov.centerYAnchor],
+        [sp.topAnchor constraintEqualToAnchor:box.topAnchor constant:20],
+        [sp.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
+        [lb.topAnchor constraintEqualToAnchor:sp.bottomAnchor constant:12],
+        [lb.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:24],
+        [lb.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-24],
+        [lb.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-18],
+    ]];
+    [host addSubview:ov];
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    self.busy = YES;
-    UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    [spin startAnimating];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:spin];
-    NSArray<NSURL *> *picked = [urls copy];
+    NSInteger mode = self.pickMode;
+    [self aacBusy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSUInteger good = 0, bad = 0;
-        for (NSURL *u in picked) AACFontImportURL(u, &good, &bad);
+        __block AACImpStat st = {0, 0, 0};
+        NSMutableSet *used = [NSMutableSet set];
+        for (NSURL *u in urls) {
+            @autoreleasepool {
+                BOOL sec = [u startAccessingSecurityScopedResource];
+                if (mode == 1) {
+                    NSError *err = nil;
+                    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                    [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&err byAccessor:^(NSURL *nu) {
+                        AACImportFolder(nu, used, &st);
+                    }];
+                    if (err) st.bad++;
+                } else {
+                    NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+                    if (d) AACImportBytes(d, u.lastPathComponent, used, &st, 0); else st.bad++;
+                }
+                if (sec) [u stopAccessingSecurityScopedResource];
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.busy = NO;
-            self.navigationItem.rightBarButtonItem = nil;
-            [self reloadFonts];
-            // Nhập trọn vẹn thì danh sách tự cập nhật; chỉ báo khi có lỗi hoặc không nhập được gì.
-            if (good && !bad) return;
-            NSString *msg = (good || bad)
-                ? [NSString stringWithFormat:@"%@: %lu\n%@: %lu", AACL(@"Tệp đã nhập"), (unsigned long)good, AACL(@"Tệp lỗi"), (unsigned long)bad]
-                : AACL(@"Không tìm thấy tệp phông chữ.");
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:good ? AACL(@"Đã nhập") : AACL(@"Không nhập được")
-                message:msg preferredStyle:UIAlertControllerStyleAlert];
-            [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
-            AACPresentLater(self, ac, 20);
+            [self aacBusy:NO];
+            [self aacRebuild];
+            [self.tableView reloadData];
+            [self aacShowResult:st];
         });
     });
+}
+
+- (void)aacShowResult:(AACImpStat)st {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    if (st.saved) [lines addObject:[NSString stringWithFormat:AACL(@"Đã thêm %lu tệp phông chữ."), (unsigned long)st.saved]];
+    else [lines addObject:AACL(@"Không tìm thấy phông chữ hợp lệ (TTF, OTF, TTC, OTC, WOFF, DFONT hoặc ZIP).")];
+    if (st.bad) [lines addObject:[NSString stringWithFormat:AACL(@"%lu tệp không hợp lệ hoặc bị lỗi."), (unsigned long)st.bad]];
+    if (st.woff2) [lines addObject:[NSString stringWithFormat:AACL(@"%lu tệp WOFF2 chưa được hỗ trợ — hãy đổi sang TTF, OTF hoặc WOFF."), (unsigned long)st.woff2]];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:st.saved ? AACL(@"Đã nhập") : AACL(@"Không nhập được")
+        message:[lines componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
@@ -5871,8 +5959,8 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
         }
         if (ip.row == 1) return [self aacFontScaleCell];
         cell.textLabel.text = AACL(@"Quản lý phông chữ");
-        NSString *fam = [d dictionaryForKey:kFontSelKey][@"family"];
-        cell.detailTextLabel.text = [fam isKindOfClass:NSString.class] ? fam : nil;
+        NSString *curFont = AACFontCurrentTitle();
+        cell.detailTextLabel.text = curFont.length ? curFont : AACL(@"Mặc định");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -6066,14 +6154,16 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     }
 }
 
+- (void)fontNotice {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
+        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)fontOnChanged:(UISwitch *)sw {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d setBool:sw.isOn forKey:kFontOnKey];
-    if (sw.isOn && ![d dictionaryForKey:kFontSelKey] && ![d stringForKey:kFontFileKey].length) {
-        [self.navigationController pushViewController:[AACFontManagerVC new] animated:YES];
-        return;
-    }
-    AACFontNotice(self);
+    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kFontOnKey];
+    [self fontNotice];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -7017,8 +7107,8 @@ static void Setup(UIWindow *w) {
     BOOL icon = name.length ? AACIconFontName(name) : YES;
     CGFloat ns = icon ? size : AACScaled(size);
     AAC_FONT_INNER_SCOPE;
-    if (gFontName && name.length && !icon && ![gFontOwn containsObject:name]) {
-        UIFont *f = %orig(AACFontPickForName(name), ns);
+    if (gFontName && name.length && !icon && ![name isEqualToString:gFontName]) {
+        UIFont *f = %orig(gFontName, ns);
         if (f) return f;
     }
     return %orig(name, ns);
@@ -7027,28 +7117,28 @@ static void Setup(UIWindow *w) {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns, 3, NO);
+    UIFont *f = AACFontMake(ns);
     return f ?: %orig(ns);
 }
 + (UIFont *)systemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns, AACWeightSlot(weight), NO);
+    UIFont *f = AACFontMake(ns);
     return f ?: %orig(ns, weight);
 }
 + (UIFont *)boldSystemFontOfSize:(CGFloat)size {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns, 6, NO);
+    UIFont *f = AACFontMake(ns);
     return f ?: %orig(ns);
 }
 + (UIFont *)italicSystemFontOfSize:(CGFloat)size {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns, 3, YES);
+    UIFont *f = AACFontMake(ns);
     return f ?: %orig(ns);
 }
 + (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style {
@@ -7057,8 +7147,7 @@ static void Setup(UIWindow *w) {
     UIFont *o = %orig;
     if (!o) return o;
     CGFloat ns = AACScaled(o.pointSize);
-    NSString *st = AACNameStyle(o.fontName);
-    UIFont *f = AACFontMake(ns, AACStyleSlot(st), AACStyleItalic(st));
+    UIFont *f = AACFontMake(ns);
     if (f) return f;
     return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
@@ -7076,8 +7165,8 @@ static CTFontRef n_CTWithName(CFStringRef name, CGFloat size, const CGAffineTran
     NSString *nm = (__bridge NSString *)name;
     BOOL icon = nm.length ? AACIconFontName(nm) : YES;
     CGFloat ns = icon ? size : AACScaled(size);
-    if (gFontName && nm.length && !icon && ![gFontOwn containsObject:nm]) {
-        CTFontRef f = o_CTWithName((__bridge CFStringRef)AACFontPickForName(nm), ns, m);
+    if (gFontName && nm.length && !icon && ![nm isEqualToString:gFontName]) {
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, m);
         if (f) return f;
     }
     return o_CTWithName(name, ns, m);
@@ -7094,8 +7183,7 @@ static CTFontRef n_CTUIFont(CTFontUIFontType t, CGFloat size, CFStringRef lang) 
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
     if (gFontName && o_CTWithName) {
-        int slot = (t == kCTFontUIFontEmphasizedSystem) ? 6 : 3;
-        CTFontRef f = o_CTWithName((__bridge CFStringRef)AACFontPick(slot, NO), ns, NULL);
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, NULL);
         if (f) return f;
     }
     return o_CTUIFont(t, ns, lang);
@@ -7124,7 +7212,7 @@ static void AACInstallCTFontHooks(void) {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns, AACWeightSlot(weight), NO);
+    UIFont *f = AACFontMake(ns);
     return f ?: %orig(ns, weight);
 }
 + (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style compatibleWithTraitCollection:(UITraitCollection *)tc {
@@ -7133,8 +7221,7 @@ static void AACInstallCTFontHooks(void) {
     UIFont *o = %orig;
     if (!o) return o;
     CGFloat ns = AACScaled(o.pointSize);
-    NSString *st = AACNameStyle(o.fontName);
-    UIFont *f = AACFontMake(ns, AACStyleSlot(st), AACStyleItalic(st));
+    UIFont *f = AACFontMake(ns);
     if (f) return f;
     return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
