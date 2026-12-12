@@ -5355,14 +5355,6 @@ static UIButton *AACInfoButton(NSString *info, NSInteger pv, id target) {
     return b;
 }
 
-static UIView *AACMock(CGFloat w, CGFloat h) {
-    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
-    v.translatesAutoresizingMaskIntoConstraints = NO;
-    [v.widthAnchor constraintEqualToConstant:w].active = YES;
-    [v.heightAnchor constraintEqualToConstant:h].active = YES;
-    return v;
-}
-
 static UILabel *AACMockLabel(NSString *t, UIFont *f, UIColor *c, CGRect fr) {
     UILabel *l = [[UILabel alloc] initWithFrame:fr];
     l.text = t;
