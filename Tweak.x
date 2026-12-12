@@ -46,6 +46,18 @@ static NSString *const kFontOnKey    = @"AccentColorAll_FontEnabled";
 static NSString *const kFontFileKey  = @"AccentColorAll_FontFile";
 static NSString *const kFontScaleKey = @"AccentColorAll_FontScale";
 static NSString *const kFontPSKey    = @"AccentColorAll_FontPS";
+static NSString *const kTouchOnKey      = @"AccentColorAll_TouchOn";
+static NSString *const kTouchRecKey     = @"AccentColorAll_TouchRecOnly";
+static NSString *const kTouchSizeKey    = @"AccentColorAll_TouchSize";
+static NSString *const kTouchBorderWKey = @"AccentColorAll_TouchBorderWidth";
+static NSString *const kTouchRadiusKey  = @"AccentColorAll_TouchRadius";
+static NSString *const kTouchDurKey     = @"AccentColorAll_TouchFade";
+static NSString *const kTouchFxKey      = @"AccentColorAll_TouchEffect";
+static NSString *const kTouchFillKey    = @"AccentColorAll_TouchFill";
+static NSString *const kTouchBorderKey  = @"AccentColorAll_TouchBorder";
+static NSString *const kTouchImgKey     = @"AccentColorAll_TouchImage";
+static NSString *const kFontFamKey   = @"AccentColorAll_FontFamily";       // tên họ khi dùng "tất cả kiểu"
+static NSString *const kFontFacesKey = @"AccentColorAll_FontFamilyFaces";  // [{ps, file, rank}]
 
 #define KEY(n) static const void *n = &n;
 KEY(kFill) KEY(kOurGR) KEY(kGestureFlag) KEY(kTintVer) KEY(kIconShape) KEY(kMonoBlack)
@@ -464,14 +476,118 @@ static BOOL AACIconFontName(NSString *n) {
     return r;
 }
 
-static UIFont *AACFontMake(CGFloat size) {
+// ---- Chế độ "tất cả kiểu": mỗi kiểu chữ gốc (Thin…Black, nghiêng) được thay bằng kiểu gần nhất trong họ đã chọn.
+// rank = độ đậm CSS (100…900) × 2 + nghiêng (0/1).
+static NSArray<NSString *> *gFamPSList;
+static int *gFamRanks;
+static NSUInteger gFamCount;
+static NSSet<NSString *> *gFamPS;
+
+static int AACRankFromName(NSString *name) {
+    if (!name.length) return 800;
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 512; });
+    NSNumber *hit = [cache objectForKey:name];
+    if (hit) return hit.intValue;
+    const char *l = name.lowercaseString.UTF8String ?: "";
+    static const struct { const char *k; int w; } t[] = {
+        {"hairline", 100}, {"ultralight", 100}, {"ultra light", 100}, {"extralight", 200}, {"extra light", 200}, {"thin", 200},
+        {"semilight", 300}, {"light", 300}, {"semibold", 600}, {"semi bold", 600}, {"demibold", 600}, {"demi", 600},
+        {"medium", 500}, {"extrabold", 800}, {"extra bold", 800}, {"ultrabold", 800}, {"ultra bold", 800}, {"heavy", 800},
+        {"black", 900}, {"bold", 700}
+    };
+    int w = 400;
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (strstr(l, t[i].k)) { w = t[i].w; break; }
+    }
+    BOOL it = strstr(l, "italic") || strstr(l, "oblique");
+    int r = w * 2 + (it ? 1 : 0);
+    [cache setObject:@(r) forKey:name];
+    return r;
+}
+
+static int AACCssFromWeight(CGFloat w) {
+    static const CGFloat uw[] = { -0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62 };
+    int best = 400; CGFloat bd = 9;
+    for (int i = 0; i < 9; i++) { CGFloat d = fabs(w - uw[i]); if (d < bd) { bd = d; best = (i + 1) * 100; } }
+    return best;
+}
+
+static NSString *AACFontPSFor(int rank) {
+    if (!gFamCount) return gFontName;
+    BOOL it = rank & 1;
+    int w = rank / 2;
+    NSUInteger bi = 0; int bd = INT_MAX;
+    for (NSUInteger i = 0; i < gFamCount; i++) {
+        int fr = gFamRanks[i];
+        int d = abs(fr / 2 - w) + (((fr & 1) != (int)it) ? 1000 : 0);
+        if (d < bd) { bd = d; bi = i; }
+    }
+    return gFamPSList[bi];
+}
+
+static BOOL AACOwnFontName(NSString *n) {
+    if (!n.length) return NO;
+    if (gFontName && [n isEqualToString:gFontName]) return YES;
+    return gFamPS && [gFamPS containsObject:n];
+}
+
+static UIFont *AACFontMakeR(CGFloat size, int rank) {
     if (!gFontName || size <= 0) return nil;
-    return [UIFont fontWithName:gFontName size:size];
+    NSString *ps = AACFontPSFor(rank);
+    UIFont *f = ps ? [UIFont fontWithName:ps size:size] : nil;
+    return f ?: [UIFont fontWithName:gFontName size:size];
+}
+
+static UIFont *AACFontMake(CGFloat size) { return AACFontMakeR(size, 800); }
+
+static UIFont *AACFontMakeW(CGFloat size, CGFloat weight) { return AACFontMakeR(size, AACCssFromWeight(weight) * 2); }
+
+static int AACRankOfFont(UIFont *f) {
+    int r = AACRankFromName(f.fontName);
+    UIFontDescriptorSymbolicTraits tr = f.fontDescriptor.symbolicTraits;
+    if (tr & UIFontDescriptorTraitItalic) r |= 1;
+    if ((tr & UIFontDescriptorTraitBold) && r / 2 < 600) r = 700 * 2 + (r & 1);
+    return r;
+}
+
+// Nạp họ đã lưu (lúc mở ứng dụng): đăng ký mọi tệp và dựng bảng chọn kiểu.
+static void AACFontFamilyLoad(void) {
+    NSArray *faces = [NSUserDefaults.standardUserDefaults arrayForKey:kFontFacesKey];
+    if (![faces isKindOfClass:NSArray.class] || !faces.count) return;
+    NSMutableArray<NSString *> *ps = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *rk = [NSMutableArray array];
+    NSMutableSet *files = [NSMutableSet set];
+    NSString *dir = AACFontsDir();
+    for (NSDictionary *e in faces) {
+        if (![e isKindOfClass:NSDictionary.class]) continue;
+        NSString *p = e[@"ps"], *file = e[@"file"];
+        if (![p isKindOfClass:NSString.class] || !p.length) continue;
+        if ([file isKindOfClass:NSString.class] && file.length && ![files containsObject:file]) {
+            [files addObject:file];
+            NSString *path = [dir stringByAppendingPathComponent:file.lastPathComponent];
+            if ([NSFileManager.defaultManager fileExistsAtPath:path]) AACFontRegister(path);
+        }
+        if (![UIFont fontWithName:p size:12]) continue;
+        [ps addObject:p];
+        [rk addObject:@([e[@"rank"] intValue])];
+    }
+    if (!ps.count) return;
+    int *arr = (int *)calloc(ps.count, sizeof(int));
+    if (!arr) return;
+    for (NSUInteger i = 0; i < rk.count; i++) arr[i] = rk[i].intValue;
+    gFamPSList = [ps copy];
+    gFamPS = [NSSet setWithArray:ps];
+    gFamRanks = arr;
+    gFamCount = ps.count;
+    gFontName = AACFontPSFor(800);
 }
 
 static void AACFontSetup(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (![d boolForKey:kFontOnKey]) return;
+    if ([d stringForKey:kFontFamKey].length) { AACFontFamilyLoad(); if (gFontName) return; }
     NSString *file = [d stringForKey:kFontFileKey].lastPathComponent;
     NSString *ps = [d stringForKey:kFontPSKey];
     if (file.length) {
@@ -520,9 +636,37 @@ static NSDictionary *AACLangEnglish(void) {
         @"Thêm từ Tệp…": @"Add from Files…",
         @"Thêm từ Thư mục…": @"Add from Folder…",
         @"Vuốt trái để xoá phông chữ đã thêm. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Swipe left to delete an added font. Applies after fully closing and reopening the app.",
-        @"Chạm một kiểu để dùng. Chạm vùng đen để về phông gốc Apple. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Tap a style to use it. Tap the black area to go back to Apple's font. Applies after fully closing and reopening the app.",
+        @"Chạm một kiểu để dùng riêng kiểu đó. Chạm vùng trống để dùng tất cả kiểu. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Tap a style to use only that style. Tap the empty area to use all styles. Applies after fully closing and reopening the app.",
+        @"Tất cả kiểu": @"All styles",
+        @"Đã chọn tất cả kiểu": @"All styles selected",
+        @"Mỗi kiểu chữ sẽ dùng kiểu tương ứng trong họ này. Đóng hẳn và mở lại ứng dụng để áp dụng.": @"Each text style will use the matching style of this family. Fully close and reopen the app to apply.",
         @"Đang nhập phông chữ…": @"Importing fonts…",
         @"Mới": @"New",
+        @"Không mở được bộ chọn": @"Couldn't open the picker",
+        @"Thư mục \u201C%@\u201D: tìm thấy %lu tệp phông chữ, đọc được 0. Hãy dùng Thêm từ Tệp… → Chọn → Chọn tất cả → Mở.": @"Folder \u201C%@\u201D: found %lu font files, read 0. Use Add from Files… → Select → Select All → Open.",
+        @"Hiển thị chạm": @"Show touches",
+        @"Hiện điểm chạm của ngón tay trên màn hình.": @"Show your finger touches on screen.",
+        @"Chỉ khi quay màn hình": @"Only while recording",
+        @"Chỉ hiện điểm chạm khi đang quay hoặc chiếu màn hình.": @"Show touches only while recording or mirroring the screen.",
+        @"Kích thước": @"Size",
+        @"Độ dày viền": @"Border width",
+        @"Bo góc": @"Corner radius",
+        @"Thời gian mờ dần": @"Fade duration",
+        @"Hiệu ứng": @"Effect",
+        @"Màu chạm": @"Touch color",
+        @"Màu viền": @"Border color",
+        @"Ảnh chạm": @"Touch image",
+        @"Chọn ảnh…": @"Choose image…",
+        @"Chọn ảnh khác…": @"Choose another image…",
+        @"Xoá ảnh": @"Remove image",
+        @"Đặt lại mặc định": @"Reset to defaults",
+        @"Sao chổi": @"Comet",
+        @"Co giãn": @"Morph",
+        @"Không": @"None",
+        @"Sao chổi: để lại vệt mờ sau ngón tay. Co giãn: điểm chạm kéo dài theo hướng vuốt rồi bật lại (không áp dụng cho ảnh).": @"Comet: leaves a fading trail behind your finger. Morph: the touch stretches in the swipe direction and springs back (not for images).",
+        @"Điểm chạm hiện trong ứng dụng này, kể cả khi quay màn hình. Ảnh thay cho điểm chạm (hiệu ứng Co giãn không áp dụng cho ảnh).": @"Touches show in this app, including in screen recordings. An image replaces the touch dot (Morph doesn't apply to images).",
+        @"Khi quay": @"When recording",
+        @"Luôn hiện": @"Always",
         @"Tuỳ chỉnh": @"Custom",
         @"Lớn": @"Large",
         @"Nhỏ": @"Small",
@@ -533,8 +677,6 @@ static NSDictionary *AACLangEnglish(void) {
         @"Hiện": @"Show",
         @"Ẩn": @"Hide",
         @"Phông của bạn": @"Your font",
-        @"Đã đặt lại": @"Reset",
-        @"Đã về phông chữ gốc của Apple. Đóng hẳn và mở lại ứng dụng để áp dụng.": @"Back to Apple's default font. Fully close and reopen the app to apply.",
         @"Không đọc được thư mục? Hãy dùng Thêm từ Tệp… để chọn nhiều tệp hoặc nén thành ZIP.": @"Can't read the folder? Use Add from Files… to pick several files, or compress them into a ZIP.",
         @"Đã thêm %lu tệp phông chữ.": @"Added %lu font files.",
         @"%lu tệp không hợp lệ hoặc bị lỗi.": @"%lu files were invalid or damaged.",
@@ -834,7 +976,7 @@ static uint8_t *AACZipExtract(const uint8_t *z, size_t n, const AACZipEnt *e, si
 @implementation AACFontFamily
 @end
 
-typedef struct { NSUInteger saved, bad, woff2; } AACImpStat;
+typedef struct { NSUInteger saved, bad, woff2, seen; } AACImpStat;
 
 static BOOL AACFontExtOK(NSString *e) {
     static NSSet *s;
@@ -983,15 +1125,41 @@ static NSString *AACFontSelectedPS(void) {
 
 static void AACFontSelect(NSString *file, NSString *ps) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d removeObjectForKey:kFontFamKey];
+    [d removeObjectForKey:kFontFacesKey];
     [d setObject:ps forKey:kFontPSKey];
     if (file.length) [d setObject:file forKey:kFontFileKey]; else [d removeObjectForKey:kFontFileKey];
     [d setBool:YES forKey:kFontOnKey];
+}
+
+// Dùng cả họ: mọi kiểu (Thin…Black, nghiêng) được dùng theo độ đậm của chữ gốc.
+static void AACFontSelectFamily(AACFontFamily *fam) {
+    if (!fam.faces.count) return;
+    NSMutableArray *arr = [NSMutableArray array];
+    for (AACFontFace *f in fam.faces) {
+        if (!f.ps.length) continue;
+        [arr addObject:@{ @"ps": f.ps, @"file": f.file ?: @"", @"rank": @(f.rank) }];
+    }
+    AACFontFace *rep = AACFamilyRepFace(fam);
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:fam.name forKey:kFontFamKey];
+    [d setObject:arr forKey:kFontFacesKey];
+    [d setObject:rep.ps forKey:kFontPSKey];
+    if (rep.file.length) [d setObject:rep.file forKey:kFontFileKey];
+    [d setBool:YES forKey:kFontOnKey];
+}
+
+static BOOL AACFontFamilyActive(NSString *famName) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *cur = [d stringForKey:kFontFamKey];
+    return [d boolForKey:kFontOnKey] && cur.length && (!famName || [cur isEqualToString:famName]);
 }
 
 // Tên phông đang dùng để hiển thị; trả về nil khi chưa bật hoặc chưa chọn.
 static NSString *AACFontCurrentTitle(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (![d boolForKey:kFontOnKey]) return nil;
+    if (AACFontFamilyActive(nil)) return [NSString stringWithFormat:@"%@ · %@", [d stringForKey:kFontFamKey], AACL(@"Tất cả kiểu")];
     NSString *ps = AACFontSelectedPS();
     if (!ps.length) return nil;
     for (AACFontFamily *fam in AACFontFamilies()) {
@@ -1082,25 +1250,48 @@ static void AACImportBytes(NSData *data, NSString *name, NSMutableSet *used, AAC
     st->saved++;
 }
 
-static void AACImportFolder(NSURL *folder, NSMutableSet *used, AACImpStat *st) {
+// Duyệt cả thư mục (kể cả thư mục con). coord = YES: đọc từng tệp có điều phối (tải tệp iCloud về trước khi đọc).
+// Không gọi coord = YES khi đang ở trong một lần điều phối thư mục khác (điều phối lồng nhau có thể treo).
+static void AACImportFolder(NSURL *folder, NSMutableSet *used, AACImpStat *st, BOOL coord) {
     NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtURL:folder
         includingPropertiesForKeys:@[NSURLIsRegularFileKey]
-        options:NSDirectoryEnumerationSkipsHiddenFiles
+        options:0
         errorHandler:^BOOL(NSURL *u, NSError *e) { return YES; }];
     for (NSURL *u in en) {
         @autoreleasepool {
+            NSString *name = u.lastPathComponent;
+            // Tệp iCloud chưa tải về có dạng ".Ten.ttf.icloud": yêu cầu tải và bỏ qua lần này.
+            if ([name hasPrefix:@"."] && [name.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
+                NSString *real = [[name substringFromIndex:1] stringByDeletingPathExtension];
+                if (AACFontExtOK(real.pathExtension.lowercaseString)) {
+                    st->seen++;
+                    NSURL *ru = [u.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+                    [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:ru error:nil];
+                    __block NSData *d = nil;
+                    if (coord) {
+                        NSFileCoordinator *fc = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                        [fc coordinateReadingItemAtURL:ru options:0 error:nil byAccessor:^(NSURL *nu) {
+                            d = [NSData dataWithContentsOfURL:nu options:0 error:nil];
+                        }];
+                    }
+                    if (d) AACImportBytes(d, real, used, st, 0); else st->bad++;
+                }
+                continue;
+            }
+            if ([name hasPrefix:@"."]) continue;
             NSNumber *reg = nil;
             [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
             if (!reg.boolValue || !AACFontExtOK(u.pathExtension.lowercaseString)) continue;
-            // Đọc có điều phối để tệp iCloud chưa tải về được tải xuống trước khi đọc.
-            __block NSData *d = nil;
-            NSFileCoordinator *fc = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-            [fc coordinateReadingItemAtURL:u options:0 error:nil byAccessor:^(NSURL *nu) {
-                d = [NSData dataWithContentsOfURL:nu options:NSDataReadingMappedIfSafe error:nil];
-            }];
-            if (!d) d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+            st->seen++;
+            __block NSData *d = [NSData dataWithContentsOfURL:u options:0 error:nil];
+            if (!d && coord) {
+                NSFileCoordinator *fc = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                [fc coordinateReadingItemAtURL:u options:0 error:nil byAccessor:^(NSURL *nu) {
+                    d = [NSData dataWithContentsOfURL:nu options:0 error:nil];
+                }];
+            }
             if (!d) { st->bad++; continue; }
-            AACImportBytes(d, u.lastPathComponent, used, st, 0);
+            AACImportBytes(d, name, used, st, 0);
         }
     }
 }
@@ -5291,6 +5482,11 @@ static BOOL HostDeclaresAudioRaw(void) {
 static NSString *const kThemeKey = @"AccentColorAll_PanelTheme"; // 0 theo hệ thống · 1 sáng · 2 tối
 static const void *kAACInfoText = &kAACInfoText;
 static const void *kAACInfoPrev = &kAACInfoPrev;
+static const void *kAACInfoCtl = &kAACInfoCtl;
+static const void *kAACSlKey = &kAACSlKey;
+static const void *kAACSlFmt = &kAACSlFmt;
+static const void *kAACSlMul = &kAACSlMul;
+static const void *kAACSlLabel = &kAACSlLabel;
 
 static UIColor *AACDyn(UIColor *light, UIColor *dark) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
@@ -5367,18 +5563,27 @@ static UILabel *AACMockLabel(NSString *t, UIFont *f, UIColor *c, CGRect fr) {
 @interface AACInfoVC : UIViewController
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic) NSInteger preview;
-@property (nonatomic, strong) NSTimer *aacTimer;
+@property (nonatomic) BOOL aacDark;
+@property (nonatomic, weak) UIControl *control;                 // công tắc gắn với tooltip (đồng bộ hai chiều)
+@property (nonatomic, copy) NSInteger (^current)(void);         // trạng thái hiện tại khi không có công tắc
+@property (nonatomic, copy) void (^onPick)(NSInteger idx);      // chọn khi không có công tắc
 @end
 
-// Một ô xem trước 78x78: trạng thái 0 = trước, 1 = sau. kind: 1 màu nhấn · 2 phông · 3 cỡ chữ · 4 chạy nền · 5 thanh trạng thái · 6 thanh Home · 7 dịch.
-static UIView *AACThumb(NSInteger kind, NSInteger st) {
+// Một ô xem trước 78x78 theo chế độ sáng/tối: st 0 = trước (tắt), 1 = sau (bật).
+// kind: 1 màu nhấn · 2 phông · 3 cỡ chữ · 4 chạy nền · 5 thanh trạng thái · 6 thanh Home · 7 dịch · 8 hiển thị chạm · 9 chỉ khi quay.
+static UIView *AACThumb(NSInteger kind, NSInteger st, BOOL dark) {
     UIView *t = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 78, 78)];
-    t.backgroundColor = [UIColor colorWithWhite:0.07 alpha:1];
+    t.backgroundColor = dark ? [UIColor colorWithWhite:0.17 alpha:1] : UIColor.whiteColor;
     t.layer.cornerRadius = 14;
+    t.layer.borderWidth = dark ? 0 : 0.5;
+    t.layer.borderColor = [UIColor colorWithWhite:0 alpha:0.10].CGColor;
     t.clipsToBounds = YES;
+    t.userInteractionEnabled = NO;
+    UIColor *fg = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1];
+    UIColor *dim = dark ? [UIColor colorWithWhite:0.45 alpha:1] : [UIColor colorWithWhite:0.70 alpha:1];
+    UIColor *panel = dark ? [UIColor colorWithWhite:0.26 alpha:1] : [UIColor colorWithWhite:0.92 alpha:1];
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold];
     UIColor *ac = ColorFromHex(CurHex()) ?: ColorFromHex(kDefaultHex);
-    UIColor *dim = [UIColor colorWithWhite:0.45 alpha:1];
     if (kind == 1) {
         UIColor *c = st ? ac : dim;
         UIView *track = [[UIView alloc] initWithFrame:CGRectMake(20, 14, 38, 22)];
@@ -5388,14 +5593,13 @@ static UIView *AACThumb(NSInteger kind, NSInteger st) {
         knob.backgroundColor = UIColor.whiteColor;
         knob.layer.cornerRadius = 9;
         [track addSubview:knob];
-        UILabel *aa = AACMockLabel(@"Aa", AACRoundedFont(26, UIFontWeightBold), c, CGRectMake(0, 40, 78, 32));
-        [t addSubview:track]; [t addSubview:aa];
+        [t addSubview:track];
+        [t addSubview:AACMockLabel(@"Aa", AACRoundedFont(26, UIFontWeightBold), c, CGRectMake(0, 40, 78, 32))];
     } else if (kind == 2) {
         UIFont *f = st ? (AACPreviewFont(AACFontSelectedPS(), 34) ?: [UIFont systemFontOfSize:34 weight:UIFontWeightBold]) : [UIFont systemFontOfSize:34 weight:UIFontWeightSemibold];
-        [t addSubview:AACMockLabel(@"Aa", f, UIColor.whiteColor, CGRectMake(0, 16, 78, 46))];
+        [t addSubview:AACMockLabel(@"Aa", f, fg, CGRectMake(0, 16, 78, 46))];
     } else if (kind == 3) {
-        CGFloat sz = st ? 40 : 20;
-        [t addSubview:AACMockLabel(@"Aa", AACRoundedFont(sz, UIFontWeightBold), UIColor.whiteColor, CGRectMake(0, 14, 78, 50))];
+        [t addSubview:AACMockLabel(@"Aa", AACRoundedFont(st ? 38 : 26, UIFontWeightBold), fg, CGRectMake(0, 14, 78, 50))];
     } else if (kind == 4) {
         UIColor *c = st ? AACLavender() : dim;
         if (st) {
@@ -5416,7 +5620,7 @@ static UIView *AACThumb(NSInteger kind, NSInteger st) {
         dot.backgroundColor = c;
         dot.layer.cornerRadius = 13;
         UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note" withConfiguration:cfg]];
-        iv.tintColor = UIColor.blackColor;
+        iv.tintColor = UIColor.whiteColor;
         iv.frame = dot.bounds;
         iv.contentMode = UIViewContentModeCenter;
         [dot addSubview:iv];
@@ -5425,28 +5629,53 @@ static UIView *AACThumb(NSInteger kind, NSInteger st) {
         UIView *ph = [[UIView alloc] initWithFrame:CGRectMake(14, 8, 50, 74)];
         ph.layer.cornerRadius = 11;
         ph.layer.borderWidth = 2;
-        ph.layer.borderColor = [UIColor colorWithWhite:0.4 alpha:1].CGColor;
+        ph.layer.borderColor = dim.CGColor;
         [t addSubview:ph];
         UIView *body = [[UIView alloc] initWithFrame:CGRectMake(5, 18, 40, 32)];
-        body.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1];
+        body.backgroundColor = panel;
         body.layer.cornerRadius = 5;
         [ph addSubview:body];
         if (kind == 5 && !st) {
-            [ph addSubview:AACMockLabel(@"9:41", AACRoundedFont(8, UIFontWeightBold), UIColor.whiteColor, CGRectMake(3, 5, 22, 10))];
+            [ph addSubview:AACMockLabel(@"9:41", AACRoundedFont(8, UIFontWeightBold), fg, CGRectMake(3, 5, 22, 10))];
             UIView *b = [[UIView alloc] initWithFrame:CGRectMake(30, 7, 14, 6)];
-            b.backgroundColor = UIColor.whiteColor;
+            b.backgroundColor = fg;
             b.layer.cornerRadius = 2;
             [ph addSubview:b];
         }
         if (kind == 6 && !st) {
             UIView *c = [[UIView alloc] initWithFrame:CGRectMake(12, 63, 26, 3)];
-            c.backgroundColor = UIColor.whiteColor;
+            c.backgroundColor = fg;
             c.layer.cornerRadius = 1.5;
             [ph addSubview:c];
         }
+    } else if (kind == 8 || kind == 9) {
+        UIView *ph = [[UIView alloc] initWithFrame:CGRectMake(14, 8, 50, 74)];
+        ph.layer.cornerRadius = 11;
+        ph.layer.borderWidth = 2;
+        ph.layer.borderColor = dim.CGColor;
+        [t addSubview:ph];
+        BOOL show = (kind == 8) ? (st != 0) : YES;
+        if (show) {
+            UIView *c = [[UIView alloc] initWithFrame:CGRectMake(13, 24, 24, 24)];
+            c.backgroundColor = [AACLavender() colorWithAlphaComponent:0.55];
+            c.layer.cornerRadius = 12;
+            c.layer.borderWidth = 1.5;
+            c.layer.borderColor = UIColor.whiteColor.CGColor;
+            [ph addSubview:c];
+        }
+        UIImageView *hand = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.point.up.left.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightRegular]]];
+        hand.tintColor = fg;
+        hand.frame = CGRectMake(20, 34, 26, 26);
+        hand.contentMode = UIViewContentModeScaleAspectFit;
+        [ph addSubview:hand];
+        if (kind == 9 && st) {
+            UIView *rec = [[UIView alloc] initWithFrame:CGRectMake(36, 6, 8, 8)];
+            rec.backgroundColor = UIColor.systemRedColor;
+            rec.layer.cornerRadius = 4;
+            [ph addSubview:rec];
+        }
     } else {
-        UILabel *l = AACMockLabel(st ? @"Cài đặt" : @"Settings", AACRoundedFont(16, UIFontWeightBold), st ? AACLavender() : UIColor.whiteColor, CGRectMake(0, 20, 78, 22));
-        [t addSubview:l];
+        [t addSubview:AACMockLabel(st ? @"Cài đặt" : @"Settings", AACRoundedFont(16, UIFontWeightBold), st ? AACLavender() : fg, CGRectMake(0, 20, 78, 22))];
         UIImageView *g = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"globe" withConfiguration:cfg]];
         g.tintColor = dim;
         g.frame = CGRectMake(29, 46, 20, 20);
@@ -5460,9 +5689,10 @@ static NSString *AACThumbLabel(NSInteger kind, NSInteger st) {
     switch (kind) {
         case 1: return st ? AACL(@"Màu nhấn") : AACL(@"Mặc định");
         case 2: return st ? AACL(@"Tuỳ chỉnh") : AACL(@"Mặc định");
-        case 3: return st ? AACL(@"Lớn") : AACL(@"Nhỏ");
-        case 4: return st ? AACL(@"Bật") : AACL(@"Tắt");
+        case 3: return st ? AACL(@"Lớn") : AACL(@"Mặc định");
+        case 4: case 8: return st ? AACL(@"Bật") : AACL(@"Tắt");
         case 7: return st ? AACL(@"Đã dịch") : AACL(@"Gốc");
+        case 9: return st ? AACL(@"Khi quay") : AACL(@"Luôn hiện");
         default: return st ? AACL(@"Ẩn") : AACL(@"Hiện");
     }
 }
@@ -5475,18 +5705,43 @@ static NSString *AACThumbLabel(NSInteger kind, NSInteger st) {
 }
 
 - (void)aacSelect:(NSInteger)i animated:(BOOL)anim {
+    if (i < 0 || i > 1) return;
     _sel = i;
     void (^apply)(void) = ^{
         for (int k = 0; k < 2; k++) {
             BOOL on = (k == i);
             self->_ring[k].alpha = on ? 1 : 0;
-            self->_wrap[k].alpha = on ? 1 : 0.42;
+            self->_wrap[k].alpha = on ? 1 : 0.5;
             self->_wrap[k].transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.94, 0.94);
             self->_lab[k].textColor = on ? UIColor.labelColor : UIColor.secondaryLabelColor;
         }
     };
-    if (anim) [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction animations:apply completion:nil];
+    if (anim) [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction animations:apply completion:nil];
     else apply();
+}
+
+- (NSInteger)aacCurrent {
+    if ([self.control isKindOfClass:UISwitch.class]) return ((UISwitch *)self.control).isOn ? 1 : 0;
+    return self.current ? self.current() : 0;
+}
+
+// Chỉ chuyển khi người dùng chạm: chạm ô nào thì bật/tắt công tắc theo ô đó.
+- (void)aacTapItem:(UITapGestureRecognizer *)g {
+    NSInteger k = g.view.tag;
+    if (k == _sel) return;
+    if ([self.control isKindOfClass:UISwitch.class]) {
+        UISwitch *sw = (UISwitch *)self.control;
+        [sw setOn:(k == 1) animated:YES];
+        [sw sendActionsForControlEvents:UIControlEventValueChanged];
+    } else if (self.onPick) {
+        self.onPick(k);
+    }
+    [self aacSelect:k animated:YES];
+}
+
+// Ngược lại: bật/tắt công tắc ngoài bảng thì tooltip đổi theo.
+- (void)aacControlChanged:(UIControl *)c {
+    [self aacSelect:[self aacCurrent] animated:YES];
 }
 
 - (void)viewDidLoad {
@@ -5494,7 +5749,7 @@ static NSString *AACThumbLabel(NSInteger kind, NSInteger st) {
     self.view.backgroundColor = UIColor.clearColor;
     UIView *content = nil;
     CGSize size;
-    if (self.preview >= 1 && self.preview <= 7) {
+    if (self.preview >= 1 && self.preview <= 9) {
         UIStackView *row = [UIStackView new];
         row.axis = UILayoutConstraintAxisHorizontal;
         row.spacing = 14;
@@ -5502,26 +5757,26 @@ static NSString *AACThumbLabel(NSInteger kind, NSInteger st) {
         row.translatesAutoresizingMaskIntoConstraints = NO;
         for (int k = 0; k < 2; k++) {
             UIView *item = [UIView new];
+            item.tag = k;
             item.translatesAutoresizingMaskIntoConstraints = NO;
             [item.widthAnchor constraintEqualToConstant:78].active = YES;
             [item.heightAnchor constraintEqualToConstant:102].active = YES;
-            UIView *th = AACThumb(self.preview, k);
-            th.layer.borderWidth = 0;
-            [item addSubview:th];
+            [item addSubview:AACThumb(self.preview, k, self.aacDark)];
             UIView *ring = [[UIView alloc] initWithFrame:CGRectMake(-3, -3, 84, 84)];
             ring.layer.cornerRadius = 17;
             ring.layer.borderWidth = 2.5;
             ring.layer.borderColor = AACLavender().CGColor;
+            ring.userInteractionEnabled = NO;
             [item addSubview:ring];
             UILabel *lb = AACMockLabel(AACThumbLabel(self.preview, k), AACRoundedFont(12.5, UIFontWeightSemibold), UIColor.secondaryLabelColor, CGRectMake(-6, 84, 90, 16));
             [item addSubview:lb];
+            [item addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(aacTapItem:)]];
             _wrap[k] = item; _ring[k] = ring; _lab[k] = lb;
             [row addArrangedSubview:item];
         }
         content = row;
         size = CGSizeMake(2 * 78 + 14 + 40, 102 + 36);
-        _sel = 1;
-        [self aacSelect:0 animated:NO];
+        [self aacSelect:[self aacCurrent] animated:NO];
     } else {
         UILabel *lb = [UILabel new];
         lb.text = self.text;
@@ -5539,26 +5794,12 @@ static NSString *AACThumbLabel(NSInteger kind, NSInteger st) {
         [content.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
     ]];
     self.preferredContentSize = size;
-}
-
-// Điểm nhấn luân phiên giữa hai trạng thái, như tooltip mẫu.
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    if (self.preview < 1 || self.preview > 7) return;
-    [self.aacTimer invalidate];
-    __weak AACInfoVC *ws = self;
-    self.aacTimer = [NSTimer scheduledTimerWithTimeInterval:1.3 repeats:YES block:^(NSTimer *t) {
-        AACInfoVC *s = ws;
-        if (!s) { [t invalidate]; return; }
-        [s aacSelect:(s->_sel == 0 ? 1 : 0) animated:YES];
-    }];
-    [self aacSelect:1 animated:YES];
+    if (self.control) [self.control addTarget:self action:@selector(aacControlChanged:) forControlEvents:UIControlEventValueChanged];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    [self.aacTimer invalidate];
-    self.aacTimer = nil;
+    [self.control removeTarget:self action:@selector(aacControlChanged:) forControlEvents:UIControlEventValueChanged];
 }
 
 @end
@@ -5718,6 +5959,7 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 - (UIView *)aacAccessoryInfo:(NSString *)info preview:(NSInteger)pv control:(UIView *)ctl {
     if (!info.length) return ctl;
     UIButton *b = AACInfoButton(info, pv, self);
+    if ([ctl isKindOfClass:UIControl.class]) objc_setAssociatedObject(b, kAACInfoCtl, ctl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGSize cs = ctl ? ctl.bounds.size : CGSizeZero;
     CGFloat h = MAX(30, cs.height);
     CGFloat w = 30 + (ctl ? 8 + cs.width : 0);
@@ -5735,12 +5977,26 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
     AACInfoVC *vc = [AACInfoVC new];
     vc.text = objc_getAssociatedObject(b, kAACInfoText);
     vc.preview = [objc_getAssociatedObject(b, kAACInfoPrev) integerValue];
+    vc.control = objc_getAssociatedObject(b, kAACInfoCtl);
+    vc.aacDark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    if (vc.preview == 3) {
+        __weak AACBaseTableVC *ws = self;
+        vc.current = ^NSInteger {
+            float v = [NSUserDefaults.standardUserDefaults floatForKey:kFontScaleKey];
+            return v > 1.02f ? 1 : 0;
+        };
+        vc.onPick = ^(NSInteger k) {
+            [NSUserDefaults.standardUserDefaults setFloat:(k ? 1.2f : 1.0f) forKey:kFontScaleKey];
+            [ws.tableView reloadData];
+        };
+    }
     vc.modalPresentationStyle = UIModalPresentationPopover;
     UIPopoverPresentationController *pp = vc.popoverPresentationController;
     pp.sourceView = b;
     pp.sourceRect = b.bounds;
     pp.permittedArrowDirections = UIPopoverArrowDirectionAny;
     pp.delegate = self;
+    if (vc.control) pp.passthroughViews = @[vc.control];
     vc.overrideUserInterfaceStyle = AACThemeStyle();
     [self presentViewController:vc animated:YES completion:nil];
 }
@@ -6032,15 +6288,12 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
     UITableView *tv = self.tableView;
     CGPoint p = [g locationInView:tv];
     if ([tv indexPathForRowAtPoint:p]) return;
-    if (CGRectContainsPoint([tv rectForFooterInSection:0], p)) return;
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if (![d boolForKey:kFontOnKey]) return;
-    [d setBool:NO forKey:kFontOnKey];
-    [d removeObjectForKey:kFontPSKey];
-    [d removeObjectForKey:kFontFileKey];
+    if (AACFontFamilyActive(self.family.name)) return;
+    // Chạm vùng trống = dùng tất cả kiểu của họ này (đậm, nhạt, nghiêng… tự khớp theo chữ gốc).
+    AACFontSelectFamily(self.family);
     [tv reloadData];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Đã đặt lại")
-        message:AACL(@"Đã về phông chữ gốc của Apple. Đóng hẳn và mở lại ứng dụng để áp dụng.") preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Đã chọn tất cả kiểu")
+        message:AACL(@"Mỗi kiểu chữ sẽ dùng kiểu tương ứng trong họ này. Đóng hẳn và mở lại ứng dụng để áp dụng.") preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -6048,7 +6301,7 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.family.faces.count; }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return AACL(@"Chạm một kiểu để dùng. Chạm vùng đen để về phông gốc Apple. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.");
+    return AACL(@"Chạm một kiểu để dùng riêng kiểu đó. Chạm vùng trống để dùng tất cả kiểu. Áp dụng sau khi đóng hẳn và mở lại ứng dụng.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -6061,7 +6314,9 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
     c.detailTextLabel.text = f.ps;
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     BOOL on = [NSUserDefaults.standardUserDefaults boolForKey:kFontOnKey];
-    c.accessoryType = (on && [AACFontSelectedPS() isEqualToString:f.ps]) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    BOOL all = AACFontFamilyActive(self.family.name);
+    BOOL single = on && !AACFontFamilyActive(nil) && [AACFontSelectedPS() isEqualToString:f.ps];
+    c.accessoryType = (all || single) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return c;
 }
 
@@ -6258,17 +6513,29 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 // ---- Thêm từ Tệp / Thư mục
 - (void)aacPickFiles:(BOOL)folder {
     self.pickMode = folder ? 1 : 0;
-    // Thư mục: bộ chọn chế độ NHẬP (sao chép) chỉ với public.folder — tệp bên trong bị mờ, nút "Mở" trả về bản sao của cả thư mục.
-    // Không dùng "Mở tại chỗ": trên app sideload nó cần bookmark File Provider nên nút "Mở" không phản hồi.
-    // Tệp lẻ: nhập nhiều tệp một lần (mọi định dạng phông chữ và ZIP).
-    NSArray<NSString *> *types = folder ? @[@"public.folder"] : @[@"public.font", @"public.data"];
+    UIDocumentPickerViewController *p = nil;
+    @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:types inMode:UIDocumentPickerModeImport];
+        if (folder) {
+            // Thư mục phải dùng chế độ MỞ TẠI CHỖ: iOS không cho sao chép (nhập) cả thư mục — chế độ Nhập với public.folder làm ứng dụng crash.
+            // Chọn đơn: đi vào thư mục chứa font rồi bấm "Mở" (tệp bên trong hiện mờ là đúng).
+            p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.folder"] inMode:UIDocumentPickerModeOpen];
+            p.allowsMultipleSelection = NO;
+        } else {
+            // Tệp lẻ: nhập nhiều tệp một lần (mọi định dạng phông chữ và ZIP).
+            p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.font", @"public.data"] inMode:UIDocumentPickerModeImport];
+            p.allowsMultipleSelection = YES;
+        }
 #pragma clang diagnostic pop
-    p.delegate = self;
-    p.allowsMultipleSelection = !folder;
-    [self presentViewController:p animated:YES completion:nil];
+        p.delegate = self;
+        [self presentViewController:p animated:YES completion:nil];
+    } @catch (NSException *e) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Không mở được bộ chọn")
+            message:e.reason ?: @"" preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+    }
 }
 
 - (void)aacBusy:(BOOL)on {
@@ -6308,41 +6575,73 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (!urls.count) return;
+    // Mở quyền truy cập ngay trong lúc bộ chọn trả kết quả (trên luồng chính), giữ đến khi nhập xong.
+    NSMutableArray<NSURL *> *scoped = [NSMutableArray array];
+    for (NSURL *u in urls) if ([u startAccessingSecurityScopedResource]) [scoped addObject:u];
+    NSString *folderName = urls.firstObject.lastPathComponent ?: @"";
     [self aacBusy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        __block AACImpStat st = {0, 0, 0};
+        __block AACImpStat st = {0, 0, 0, 0};
         NSMutableSet *used = [NSMutableSet set];
         for (NSURL *u in urls) {
             @autoreleasepool {
-                BOOL sec = [u startAccessingSecurityScopedResource];
-                NSNumber *isDir = nil;
-                [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
-                if (isDir.boolValue) {
-                    __block BOOL ran = NO;
-                    NSError *err = nil;
-                    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-                    [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&err byAccessor:^(NSURL *nu) {
-                        ran = YES;
-                        AACImportFolder(nu, used, &st);
-                    }];
-                    if (!ran) AACImportFolder(u, used, &st);
-                } else {
-                    NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-                    if (d) AACImportBytes(d, u.lastPathComponent, used, &st, 0); else st.bad++;
+                @try {
+                    NSNumber *isDir = nil;
+                    [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
+                    if (isDir.boolValue) {
+                        AACImportFolder(u, used, &st, YES);
+                        if (!st.seen) {
+                            // Không liệt kê được: thử lại trong một lần điều phối đọc cả thư mục (không điều phối lồng bên trong).
+                            NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                            [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:nil byAccessor:^(NSURL *nu) {
+                                AACImportFolder(nu, used, &st, NO);
+                            }];
+                        }
+                    } else {
+                        st.seen++;
+                        __block NSData *d = [NSData dataWithContentsOfURL:u options:0 error:nil];
+                        if (!d) {
+                            NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                            [co coordinateReadingItemAtURL:u options:0 error:nil byAccessor:^(NSURL *nu) {
+                                d = [NSData dataWithContentsOfURL:nu options:0 error:nil];
+                            }];
+                        }
+                        if (d) AACImportBytes(d, u.lastPathComponent, used, &st, 0); else st.bad++;
+                        // Bản sao nhập vào thư mục tạm: xoá sau khi đã chép vào kho phông chữ.
+                        if ([u.path hasPrefix:NSTemporaryDirectory()] || [u.path containsString:@"-Inbox"]) [NSFileManager.defaultManager removeItemAtURL:u error:nil];
+                    }
+                } @catch (__unused NSException *e) {
+                    st.bad++;
                 }
-                if (sec) [u stopAccessingSecurityScopedResource];
-                // Bản sao nhập vào thư mục tạm của ứng dụng: xoá sau khi đã chép vào kho phông chữ.
-                if ([u.path hasPrefix:NSTemporaryDirectory()] || [u.path containsString:@"-Inbox"]) [NSFileManager.defaultManager removeItemAtURL:u error:nil];
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            for (NSURL *u in scoped) [u stopAccessingSecurityScopedResource];
             [self aacBusy:NO];
             [self aacRebuild];
             [self.tableView reloadData];
+            if (self.pickMode == 1 && !st.saved) {
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Không nhập được")
+                    message:[NSString stringWithFormat:AACL(@"Thư mục “%@”: tìm thấy %lu tệp phông chữ, đọc được 0. Hãy dùng Thêm từ Tệp… → Chọn → Chọn tất cả → Mở."), folderName, (unsigned long)st.seen]
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:ac animated:YES completion:nil];
+                return;
+            }
             [self aacShowResult:st];
         });
     });
 }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-implementations"
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentAtURL:(NSURL *)url {
+    if (url) [self documentPicker:controller didPickDocumentsAtURLs:@[url]];
+}
+#pragma clang diagnostic pop
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {}
 
 - (void)aacShowResult:(AACImpStat)st {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -6359,8 +6658,193 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 
 @end
 
-@interface AACSettingsVC : AACBaseTableVC <UIColorPickerViewControllerDelegate, UIDocumentPickerDelegate>
+// ==== Hiển thị chạm (viết lại theo ý tưởng ShowMyTouches): vẽ điểm chạm lên cửa sổ, hiệu ứng Sao chổi / Co giãn, ảnh tuỳ chọn.
+static BOOL gTouchOn, gTouchRec;
+static CGFloat gTouchSize = 44, gTouchBorderW = 2, gTouchRadius = 1, gTouchDur = 0.35;
+static NSInteger gTouchFx;
+static UIColor *gTouchFill, *gTouchBorder;
+static UIImage *gTouchImage;
+static NSMapTable *gTouchViews;
+static NSUInteger gTouchTrail;
+
+static NSString *AACTouchImagePath(void) {
+    return [[AACFontsDir() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"TouchImage.png"];
+}
+
+static UIColor *AACTouchColorGet(NSString *key, UIColor *def) {
+    NSArray *a = [NSUserDefaults.standardUserDefaults arrayForKey:key];
+    if (![a isKindOfClass:NSArray.class] || a.count != 4) return def;
+    return [UIColor colorWithRed:[a[0] doubleValue] green:[a[1] doubleValue] blue:[a[2] doubleValue] alpha:[a[3] doubleValue]];
+}
+
+static void AACTouchColorSet(NSString *key, UIColor *c) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([c getWhite:&w alpha:&a]) { r = g = b = w; }
+    }
+    [NSUserDefaults.standardUserDefaults setObject:@[@(r), @(g), @(b), @(a)] forKey:key];
+}
+
+static UIColor *AACTouchDefFill(void)   { return [UIColor colorWithWhite:0.55 alpha:0.45]; }
+static UIColor *AACTouchDefBorder(void) { return [UIColor colorWithWhite:1 alpha:0.9]; }
+
+static void AACTouchReload(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    gTouchOn = [d boolForKey:kTouchOnKey];
+    gTouchRec = [d boolForKey:kTouchRecKey];
+    CGFloat v = [d floatForKey:kTouchSizeKey];      gTouchSize = (v >= 16 && v <= 120) ? v : 44;
+    v = [d floatForKey:kTouchBorderWKey];           gTouchBorderW = (v >= 0 && v <= 10) ? v : 2;
+    v = [d floatForKey:kTouchRadiusKey];            gTouchRadius = (v >= 0 && v <= 1) ? v : 1;
+    v = [d floatForKey:kTouchDurKey];               gTouchDur = (v >= 0.05 && v <= 2) ? v : 0.35;
+    gTouchFx = [d integerForKey:kTouchFxKey];
+    if (gTouchFx < 0 || gTouchFx > 2) gTouchFx = 0;
+    gTouchFill = AACTouchColorGet(kTouchFillKey, AACTouchDefFill());
+    gTouchBorder = AACTouchColorGet(kTouchBorderKey, AACTouchDefBorder());
+    gTouchImage = [d boolForKey:kTouchImgKey] ? [UIImage imageWithContentsOfFile:AACTouchImagePath()] : nil;
+}
+
+@interface AACTouchDot : UIView
+@property (nonatomic) CGPoint lastPt;
+@property (nonatomic) CGPoint lastTrailPt;
+@property (nonatomic) CFTimeInterval lastTime;
+@end
+@implementation AACTouchDot
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return nil; }
+@end
+
+static AACTouchDot *AACTouchMakeDot(void) {
+    CGFloat s = gTouchSize;
+    AACTouchDot *v = [[AACTouchDot alloc] initWithFrame:CGRectMake(0, 0, s, s)];
+    v.userInteractionEnabled = NO;
+    v.layer.zPosition = 100000;
+    if (gTouchImage) {
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:v.bounds];
+        iv.image = gTouchImage;
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [v addSubview:iv];
+    } else {
+        v.backgroundColor = gTouchFill;
+        v.layer.cornerRadius = s / 2 * gTouchRadius;
+        v.layer.borderWidth = gTouchBorderW;
+        v.layer.borderColor = gTouchBorder.CGColor;
+    }
+    return v;
+}
+
+static void AACTouchFadeOut(UIView *v) {
+    [UIView animateWithDuration:gTouchDur delay:0 options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState) animations:^{
+        v.alpha = 0;
+        v.transform = CGAffineTransformMakeScale(1.3, 1.3);
+    } completion:^(BOOL f) { [v removeFromSuperview]; }];
+}
+
+static void AACTouchClearAll(void) {
+    if (!gTouchViews.count) return;
+    for (UIView *v in gTouchViews.objectEnumerator.allObjects) AACTouchFadeOut(v);
+    [gTouchViews removeAllObjects];
+}
+
+// Vệt sao chổi: các chấm nhỏ dần và mờ dần phía sau ngón tay.
+static void AACTouchTrail(AACTouchDot *v, CGPoint p) {
+    CGFloat s = gTouchSize;
+    if (hypot(p.x - v.lastTrailPt.x, p.y - v.lastTrailPt.y) < MAX(4, s * 0.16) || gTouchTrail > 90) return;
+    v.lastTrailPt = p;
+    UIView *sup = v.superview;
+    if (!sup) return;
+    CGFloat ts = s * 0.62;
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, ts, ts)];
+    dot.userInteractionEnabled = NO;
+    dot.center = p;
+    dot.layer.zPosition = 99999;
+    dot.layer.cornerRadius = ts / 2 * gTouchRadius;
+    dot.backgroundColor = gTouchImage ? [UIColor colorWithWhite:1 alpha:0.5] : gTouchFill;
+    [sup insertSubview:dot belowSubview:v];
+    gTouchTrail++;
+    [UIView animateWithDuration:0.42 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        dot.alpha = 0;
+        dot.transform = CGAffineTransformMakeScale(0.15, 0.15);
+    } completion:^(BOOL f) { [dot removeFromSuperview]; if (gTouchTrail) gTouchTrail--; }];
+}
+
+// Co giãn: kéo dài theo hướng vuốt rồi bật lại.
+static void AACTouchMorph(AACTouchDot *v, CGPoint p, CFTimeInterval now) {
+    CGFloat dx = p.x - v.lastPt.x, dy = p.y - v.lastPt.y;
+    CFTimeInterval dt = MAX(now - v.lastTime, 1.0 / 240.0);
+    CGFloat speed = hypot(dx, dy) / dt;
+    CGFloat st = MIN(speed / 1800.0, 0.9);
+    if (st < 0.02) return;
+    CGAffineTransform t = CGAffineTransformMakeRotation(atan2(dy, dx));
+    t = CGAffineTransformScale(t, 1 + st, 1 / (1 + st * 0.6));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    v.transform = t;
+    [CATransaction commit];
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        v.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+static void AACTouchHandle(UIWindow *win, UIEvent *ev) {
+    if (!gTouchOn || ev.type != UIEventTypeTouches) return;
+    BOOL captured = NO;
+    if (gTouchRec) {
+        @try { captured = [[win.screen valueForKey:@"captured"] boolValue]; } @catch (__unused id x) {}
+        if (!captured) { AACTouchClearAll(); return; }
+    }
+    if (!gTouchViews) gTouchViews = [NSMapTable strongToStrongObjectsMapTable];
+    CFTimeInterval now = CACurrentMediaTime();
+    for (UITouch *t in ev.allTouches) {
+        if (t.window != win) continue;
+        NSValue *k = [NSValue valueWithNonretainedObject:t];
+        AACTouchDot *v = [gTouchViews objectForKey:k];
+        CGPoint p = [t locationInView:win];
+        switch (t.phase) {
+            case UITouchPhaseBegan: {
+                if (v) { AACTouchFadeOut(v); [gTouchViews removeObjectForKey:k]; }
+                if (gTouchViews.count > 12) AACTouchClearAll();
+                v = AACTouchMakeDot();
+                v.center = p;
+                v.lastPt = p; v.lastTrailPt = p; v.lastTime = now;
+                [win addSubview:v];
+                [gTouchViews setObject:v forKey:k];
+                v.alpha = 0;
+                v.transform = CGAffineTransformMakeScale(0.6, 0.6);
+                [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                    v.alpha = 1;
+                    v.transform = CGAffineTransformIdentity;
+                } completion:nil];
+                break;
+            }
+            case UITouchPhaseMoved: {
+                if (!v) break;
+                if (v.superview != win) [win addSubview:v];
+                else [win bringSubviewToFront:v];
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                v.center = p;
+                [CATransaction commit];
+                if (gTouchFx == 1) AACTouchTrail(v, p);
+                else if (gTouchFx == 2 && !gTouchImage) AACTouchMorph(v, p, now);
+                v.lastPt = p; v.lastTime = now;
+                break;
+            }
+            case UITouchPhaseEnded:
+            case UITouchPhaseCancelled: {
+                if (!v) break;
+                AACTouchFadeOut(v);
+                [gTouchViews removeObjectForKey:k];
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+@interface AACSettingsVC : AACBaseTableVC <UIColorPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic) BOOL aacPickDict;
+@property (nonatomic) NSInteger aacColorTarget;   // 0 màu nhấn · 1 màu chạm · 2 màu viền chạm
 @property (nonatomic) NSInteger aacPage;   // 0 = danh sách mục · k>0 = trang của nhóm (k-1)
 @end
 
@@ -6375,6 +6859,7 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
         case 2: return AACL(@"Hành vi");
         case 3: return AACL(@"Phông chữ");
         case 5: return AACL(@"Dịch dylib ngoài");
+        case 8: return AACL(@"Hiển thị chạm");
         default: return @"Accent";
     }
 }
@@ -6468,13 +6953,14 @@ static UIView *AACCardBG(UIColor *c, BOOL top, BOOL bot) {
 
 // Trang chính: 2 nhóm (danh sách mục, ngôn ngữ) ứng với 6 và 7. Trang con: 1 nhóm duy nhất (k-1).
 - (NSInteger)aacRealSec:(NSInteger)s { return self.aacPage == 0 ? 6 + s : self.aacPage - 1; }
-static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
+static const NSInteger kAACHomeSecs[6] = {0, 1, 2, 3, 8, 5};
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.aacPage == 0 ? 2 : 1; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec {
     NSInteger s = [self aacRealSec:sec];
-    if (s == 6) return 5;
+    if (s == 6) return 6;
     if (s == 7) return 1;
+    if (s == 8) return 11;
     if (s == 5) return 7;
     if (s == 1) return 7;
     if (s == 2) return 3;
@@ -6484,6 +6970,7 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
     NSInteger s = [self aacRealSec:sec];
+    if (s == 8) return AACL(@"Điểm chạm hiện trong ứng dụng này, kể cả khi quay màn hình. Ảnh thay cho điểm chạm (hiệu ứng Co giãn không áp dụng cho ảnh).");
     if (s == 5) return AACL(@"Tự dịch sang tiếng Việt (Google/Yandex/Bing). Chữ Latin chỉ dịch khi chọn dylib. Không dịch chữ dạng ảnh, SwiftUI/Metal. Tắt cần mở lại ứng dụng.");
     if (s == 3) return [NSString stringWithFormat:@"%@\n%@",
         AACL(@"Phông riêng cho từng ứng dụng, áp dụng sau khi mở lại."),
@@ -6511,6 +6998,7 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
                 val = cf.length ? cf : nil;
                 break;
             }
+            case 8: title = AACL(@"Hiển thị chạm"); sym = @"hand.tap.fill"; col = [UIColor colorWithRed:0.16 green:0.70 blue:0.76 alpha:1]; val = [NSUserDefaults.standardUserDefaults boolForKey:kTouchOnKey] ? AACL(@"Bật") : nil; break;
             default: title = AACL(@"Dịch dylib ngoài"); sym = @"character.bubble.fill"; col = [UIColor colorWithRed:0.45 green:0.40 blue:0.92 alpha:1]; break;
         }
     }
@@ -6525,6 +7013,7 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
     if (sec >= 6) return [self aacHomeCell:ip];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     if (sec == 5) return [self extCellForRow:ip.row];
+    if (sec == 8) return [self aacTouchCell:ip.row];
     if (sec == 4) {
         cell.textLabel.text = AACL(@"Ngôn ngữ");
         cell.detailTextLabel.text = AACLangName(gLangCode);
@@ -6642,6 +7131,7 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
     }
     if (sec == 7) { [self.navigationController pushViewController:[AACLanguageVC new] animated:YES]; return; }
     if (sec == 5) { [self extSelectRow:ip.row]; return; }
+    if (sec == 8) { [self aacTouchSelect:ip.row cell:[tv cellForRowAtIndexPath:ip]]; return; }
     if (sec == 1 && ip.row == 6) { [self confirmClipClear]; return; }
     if (sec == 4) {
         [self.navigationController pushViewController:[AACLanguageVC new] animated:YES];
@@ -6757,6 +7247,8 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
 }
 
 - (void)fontNotice {
+    // Đang mở tooltip (i): không bật hộp thoại chồng lên; dòng mô tả đã ghi "áp dụng sau khi mở lại".
+    if ([self.presentedViewController isKindOfClass:AACInfoVC.class]) return;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
         message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
@@ -7074,7 +7566,219 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+
+// ==== Trang "Hiển thị chạm"
+- (NSString *)aacTouchFxName:(NSInteger)i {
+    return i == 1 ? AACL(@"Sao chổi") : (i == 2 ? AACL(@"Co giãn") : AACL(@"Không"));
+}
+
+- (UITableViewCell *)aacTouchCell:(NSInteger)row {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if (row == 0 || row == 1) {
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        c.tag = 9002;
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [UISwitch new];
+        NSString *info;
+        if (row == 0) {
+            c.textLabel.text = AACL(@"Hiển thị chạm");
+            info = AACL(@"Hiện điểm chạm của ngón tay trên màn hình.");
+            sw.on = [d boolForKey:kTouchOnKey];
+            [sw addTarget:self action:@selector(aacTouchOnChanged:) forControlEvents:UIControlEventValueChanged];
+        } else {
+            c.textLabel.text = AACL(@"Chỉ khi quay màn hình");
+            info = AACL(@"Chỉ hiện điểm chạm khi đang quay hoặc chiếu màn hình.");
+            sw.on = [d boolForKey:kTouchRecKey];
+            [sw addTarget:self action:@selector(aacTouchRecChanged:) forControlEvents:UIControlEventValueChanged];
+        }
+        c.detailTextLabel.text = info;
+        c.accessoryView = [self aacAccessoryInfo:info preview:(row == 0 ? 8 : 9) control:sw];
+        return c;
+    }
+    if (row == 3) return [self aacTouchSlider:AACL(@"Kích thước") key:kTouchSizeKey min:16 max:100 def:44 fmt:@"%.0f pt" mul:1];
+    if (row == 6) return [self aacTouchSlider:AACL(@"Độ dày viền") key:kTouchBorderWKey min:0 max:8 def:2 fmt:@"%.1f pt" mul:1];
+    if (row == 7) return [self aacTouchSlider:AACL(@"Bo góc") key:kTouchRadiusKey min:0 max:1 def:1 fmt:@"%.0f%%" mul:100];
+    if (row == 8) return [self aacTouchSlider:AACL(@"Thời gian mờ dần") key:kTouchDurKey min:0.05 max:1.5 def:0.35 fmt:@"%.2f s" mul:1];
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    if (row == 2) {
+        c.textLabel.text = AACL(@"Hiệu ứng");
+        c.accessoryView = AACChevronAccessory([self aacTouchFxName:[d integerForKey:kTouchFxKey]]);
+    } else if (row == 4 || row == 5) {
+        c.textLabel.text = row == 4 ? AACL(@"Màu chạm") : AACL(@"Màu viền");
+        UIView *sw = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 26, 26)];
+        sw.layer.cornerRadius = 13;
+        sw.backgroundColor = row == 4 ? AACTouchColorGet(kTouchFillKey, AACTouchDefFill()) : AACTouchColorGet(kTouchBorderKey, AACTouchDefBorder());
+        sw.layer.borderWidth = 1;
+        sw.layer.borderColor = UIColor.separatorColor.CGColor;
+        c.accessoryView = sw;
+    } else if (row == 9) {
+        c.textLabel.text = AACL(@"Ảnh chạm");
+        BOOL has = [d boolForKey:kTouchImgKey] && [NSFileManager.defaultManager fileExistsAtPath:AACTouchImagePath()];
+        if (has) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
+            iv.image = [UIImage imageWithContentsOfFile:AACTouchImagePath()];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            c.accessoryView = iv;
+        } else {
+            c.accessoryView = AACChevronAccessory(AACL(@"Chọn ảnh…"));
+        }
+    } else {
+        c.textLabel.text = AACL(@"Đặt lại mặc định");
+        c.textLabel.textColor = UIColor.systemRedColor;
+    }
+    return c;
+}
+
+- (UITableViewCell *)aacTouchSlider:(NSString *)title key:(NSString *)key min:(float)mn max:(float)mx def:(float)def fmt:(NSString *)fmt mul:(float)mul {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.tag = 9001;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    float cur = [NSUserDefaults.standardUserDefaults floatForKey:key];
+    if (cur < mn || cur > mx || ![NSUserDefaults.standardUserDefaults objectForKey:key]) cur = def;
+    UILabel *tl = [UILabel new];
+    tl.translatesAutoresizingMaskIntoConstraints = NO;
+    tl.text = title;
+    tl.font = AACRoundedFont(17, UIFontWeightBold);
+    UILabel *val = [UILabel new];
+    val.translatesAutoresizingMaskIntoConstraints = NO;
+    val.font = AACRoundedFont(15, UIFontWeightSemibold);
+    val.textColor = UIColor.secondaryLabelColor;
+    val.text = [NSString stringWithFormat:fmt, cur * mul];
+    UISlider *sl = [UISlider new];
+    sl.translatesAutoresizingMaskIntoConstraints = NO;
+    sl.minimumValue = mn;
+    sl.maximumValue = mx;
+    sl.value = cur;
+    sl.minimumTrackTintColor = AACLavender();
+    objc_setAssociatedObject(sl, kAACSlKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(sl, kAACSlFmt, fmt, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(sl, kAACSlMul, @(mul), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sl, kAACSlLabel, val, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [sl addTarget:self action:@selector(aacTouchSlid:) forControlEvents:UIControlEventValueChanged];
+    UIView *cv = c.contentView;
+    [cv addSubview:tl];
+    [cv addSubview:val];
+    [cv addSubview:sl];
+    UILayoutGuide *g = cv.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [tl.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [tl.topAnchor constraintEqualToAnchor:cv.topAnchor constant:12],
+        [val.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [val.centerYAnchor constraintEqualToAnchor:tl.centerYAnchor],
+        [sl.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [sl.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [sl.topAnchor constraintEqualToAnchor:tl.bottomAnchor constant:6],
+        [sl.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-6],
+        [sl.heightAnchor constraintEqualToConstant:40],
+    ]];
+    return c;
+}
+
+- (void)aacTouchSlid:(UISlider *)sl {
+    NSString *key = objc_getAssociatedObject(sl, kAACSlKey);
+    NSString *fmt = objc_getAssociatedObject(sl, kAACSlFmt);
+    float mul = [objc_getAssociatedObject(sl, kAACSlMul) floatValue];
+    UILabel *val = objc_getAssociatedObject(sl, kAACSlLabel);
+    if (!key.length) return;
+    [NSUserDefaults.standardUserDefaults setFloat:sl.value forKey:key];
+    val.text = [NSString stringWithFormat:fmt, sl.value * mul];
+    AACTouchReload();
+}
+
+- (void)aacTouchOnChanged:(UISwitch *)sw {
+    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kTouchOnKey];
+    AACTouchReload();
+    if (!sw.isOn) AACTouchClearAll();
+}
+
+- (void)aacTouchRecChanged:(UISwitch *)sw {
+    [NSUserDefaults.standardUserDefaults setBool:sw.isOn forKey:kTouchRecKey];
+    AACTouchReload();
+}
+
+- (void)aacTouchSelect:(NSInteger)row cell:(UITableViewCell *)cell {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    __weak typeof(self) ws = self;
+    if (row == 2) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Hiệu ứng")
+            message:AACL(@"Sao chổi: để lại vệt mờ sau ngón tay. Co giãn: điểm chạm kéo dài theo hướng vuốt rồi bật lại (không áp dụng cho ảnh).")
+            preferredStyle:UIAlertControllerStyleActionSheet];
+        NSInteger cur = [d integerForKey:kTouchFxKey];
+        for (NSInteger i = 0; i < 3; i++) {
+            NSString *t = [self aacTouchFxName:i];
+            if (i == cur) t = [@"✓ " stringByAppendingString:t];
+            [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                [NSUserDefaults.standardUserDefaults setInteger:i forKey:kTouchFxKey];
+                AACTouchReload();
+                [ws.tableView reloadData];
+            }]];
+        }
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
+        ac.popoverPresentationController.sourceView = cell ?: self.view;
+        ac.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
+        [self presentViewController:ac animated:YES completion:nil];
+    } else if (row == 4 || row == 5) {
+        self.aacColorTarget = row == 4 ? 1 : 2;
+        UIColorPickerViewController *p = [UIColorPickerViewController new];
+        p.delegate = self;
+        p.supportsAlpha = YES;
+        p.selectedColor = row == 4 ? AACTouchColorGet(kTouchFillKey, AACTouchDefFill()) : AACTouchColorGet(kTouchBorderKey, AACTouchDefBorder());
+        [self presentViewController:p animated:YES completion:nil];
+    } else if (row == 9) {
+        BOOL has = [d boolForKey:kTouchImgKey];
+        if (!has) { [self aacTouchPickImage]; return; }
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Ảnh chạm") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Chọn ảnh khác…") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [ws aacTouchPickImage]; }]];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Xoá ảnh") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:kTouchImgKey];
+            [NSFileManager.defaultManager removeItemAtPath:AACTouchImagePath() error:nil];
+            AACTouchReload();
+            [ws.tableView reloadData];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Huỷ") style:UIAlertActionStyleCancel handler:nil]];
+        ac.popoverPresentationController.sourceView = cell ?: self.view;
+        ac.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
+        [self presentViewController:ac animated:YES completion:nil];
+    } else if (row == 10) {
+        for (NSString *k in @[kTouchSizeKey, kTouchBorderWKey, kTouchRadiusKey, kTouchDurKey, kTouchFxKey, kTouchFillKey, kTouchBorderKey, kTouchImgKey])
+            [d removeObjectForKey:k];
+        [NSFileManager.defaultManager removeItemAtPath:AACTouchImagePath() error:nil];
+        AACTouchReload();
+        [self.tableView reloadData];
+    }
+}
+
+- (void)aacTouchPickImage {
+    if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) return;
+    UIImagePickerController *p = [UIImagePickerController new];
+    p.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    UIImage *img = info[UIImagePickerControllerEditedImage] ?: info[UIImagePickerControllerOriginalImage];
+    if (img) {
+        CGFloat mx = 240, sc = MIN(1, mx / MAX(img.size.width, img.size.height));
+        CGSize sz = CGSizeMake(MAX(1, round(img.size.width * sc)), MAX(1, round(img.size.height * sc)));
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+        UIImage *small = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) { [img drawInRect:CGRectMake(0, 0, sz.width, sz.height)]; }];
+        NSData *png = UIImagePNGRepresentation(small);
+        if (png && [png writeToFile:AACTouchImagePath() atomically:YES]) {
+            [NSUserDefaults.standardUserDefaults setBool:YES forKey:kTouchImgKey];
+            AACTouchReload();
+        }
+    }
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    [self.tableView reloadData];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
 - (void)pickColor {
+    self.aacColorTarget = 0;
     UIColorPickerViewController *p = [UIColorPickerViewController new];
     p.delegate = self;
     p.supportsAlpha = NO;
@@ -7083,6 +7787,12 @@ static const NSInteger kAACHomeSecs[5] = {0, 1, 2, 3, 5};
 }
 
 - (void)saveColor:(UIColor *)col {
+    if (self.aacColorTarget) {
+        AACTouchColorSet(self.aacColorTarget == 1 ? kTouchFillKey : kTouchBorderKey, col);
+        AACTouchReload();
+        [self.tableView reloadData];
+        return;
+    }
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     [d setObject:HexFromColor(col) forKey:kHexKey];
     [d setBool:YES forKey:kMasterKey];
@@ -7712,8 +8422,8 @@ static void Setup(UIWindow *w) {
     BOOL icon = name.length ? AACIconFontName(name) : YES;
     CGFloat ns = icon ? size : AACScaled(size);
     AAC_FONT_INNER_SCOPE;
-    if (gFontName && name.length && !icon && ![name isEqualToString:gFontName]) {
-        UIFont *f = %orig(gFontName, ns);
+    if (gFontName && name.length && !icon && !AACOwnFontName(name)) {
+        UIFont *f = %orig(AACFontPSFor(AACRankFromName(name)), ns);
         if (f) return f;
     }
     return %orig(name, ns);
@@ -7729,21 +8439,21 @@ static void Setup(UIWindow *w) {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeW(ns, weight);
     return f ?: %orig(ns, weight);
 }
 + (UIFont *)boldSystemFontOfSize:(CGFloat)size {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeR(ns, 700 * 2);
     return f ?: %orig(ns);
 }
 + (UIFont *)italicSystemFontOfSize:(CGFloat)size {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeR(ns, 400 * 2 + 1);
     return f ?: %orig(ns);
 }
 + (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style {
@@ -7752,7 +8462,7 @@ static void Setup(UIWindow *w) {
     UIFont *o = %orig;
     if (!o) return o;
     CGFloat ns = AACScaled(o.pointSize);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeR(ns, AACRankOfFont(o));
     if (f) return f;
     return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
@@ -7770,8 +8480,8 @@ static CTFontRef n_CTWithName(CFStringRef name, CGFloat size, const CGAffineTran
     NSString *nm = (__bridge NSString *)name;
     BOOL icon = nm.length ? AACIconFontName(nm) : YES;
     CGFloat ns = icon ? size : AACScaled(size);
-    if (gFontName && nm.length && !icon && ![nm isEqualToString:gFontName]) {
-        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, m);
+    if (gFontName && nm.length && !icon && !AACOwnFontName(nm)) {
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)AACFontPSFor(AACRankFromName(nm)), ns, m);
         if (f) return f;
     }
     return o_CTWithName(name, ns, m);
@@ -7788,7 +8498,8 @@ static CTFontRef n_CTUIFont(CTFontUIFontType t, CGFloat size, CFStringRef lang) 
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
     if (gFontName && o_CTWithName) {
-        CTFontRef f = o_CTWithName((__bridge CFStringRef)gFontName, ns, NULL);
+        BOOL emph = (t == kCTFontUIFontEmphasizedSystem || t == kCTFontUIFontEmphasizedSystemDetail);
+        CTFontRef f = o_CTWithName((__bridge CFStringRef)AACFontPSFor(emph ? 700 * 2 : 800), ns, NULL);
         if (f) return f;
     }
     return o_CTUIFont(t, ns, lang);
@@ -7817,7 +8528,7 @@ static void AACInstallCTFontHooks(void) {
     if (gFontInner || (!gFontName && gFontScale == 1.0)) return %orig;
     AAC_FONT_INNER_SCOPE;
     CGFloat ns = AACScaled(size);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeW(ns, weight);
     return f ?: %orig(ns, weight);
 }
 + (UIFont *)preferredFontForTextStyle:(UIFontTextStyle)style compatibleWithTraitCollection:(UITraitCollection *)tc {
@@ -7826,7 +8537,7 @@ static void AACInstallCTFontHooks(void) {
     UIFont *o = %orig;
     if (!o) return o;
     CGFloat ns = AACScaled(o.pointSize);
-    UIFont *f = AACFontMake(ns);
+    UIFont *f = AACFontMakeR(ns, AACRankOfFont(o));
     if (f) return f;
     return ns != o.pointSize ? [o fontWithSize:ns] : o;
 }
@@ -8767,6 +9478,7 @@ static UIButton *KbTopButtonAt(UITouch *t) {
 }
 
 static void new_winSend(id self, SEL _cmd, UIEvent *event) {
+    @try { if (gTouchOn) AACTouchHandle((UIWindow *)self, event); } @catch (__unused id x) {}
     @try {
         if (event.type == UIEventTypeTouches || event.type == UIEventTypePresses) gLastTouch = CFAbsoluteTimeGetCurrent();
         if (event.type == UIEventTypeTouches) ClipOutsideTouch((UIWindow *)self, event);
@@ -11218,7 +11930,8 @@ static void NotifyPrevCrash(int attempt) {
         if (!bp || [bp.pathExtension isEqualToString:@"appex"]) return;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{ kMasterKey: @YES, kKbBarKey: @YES, kKbTopKey: @NO, kKeepAliveKey: @YES,
                                                                  kClipKey: @YES, kCopyLogKey: @NO, kClipAutoKey: @YES, kClipImgKey: @YES,
-                                                                 kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO }];
+                                                                 kBgDeclareKey: @YES, kHideSBKey: @NO, kHideHomeKey: @NO,
+                                                                 kTouchOnKey: @NO, kTouchRecKey: @NO }];
         AACLangInit();
         InstallSignals();
         InstallEH(0);
@@ -11231,6 +11944,7 @@ static void NotifyPrevCrash(int attempt) {
         @try { AACExtInit(); } @catch (__unused id x) {}
         AACFontSetup();
         AACFontScaleInit();
+        AACTouchReload();
         if (gSafe) { %init(AACFacebook); AACInstallCTFontHooks(); }
         AACInstallForceSuggest();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AACInstallForceSuggest(); });
