@@ -5555,59 +5555,109 @@ static void AACFontImportOne(NSURL *file, NSUInteger *good, NSUInteger *bad) {
     if (AACFontImportFile(file)) (*good)++; else (*bad)++;
 }
 
+// Lọc một mục trong thư mục: trả về URL cần nhập (tệp phông hoặc .zip) hoặc nil.
+static NSURL *AACFontCandidate(NSURL *child) {
+    NSString *n = child.lastPathComponent;
+    if (!n.length || [n hasPrefix:@"._"]) return nil;
+    NSURL *file = child;
+    BOOL cloud = NO;
+    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
+    if ([n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
+        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
+        if (!real.length) return nil;
+        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+        cloud = YES;
+    }
+    NSNumber *sub = nil;
+    [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
+    if (sub.boolValue) return nil;
+    BOOL zip = [file.pathExtension.lowercaseString isEqualToString:@"zip"];
+    if (!zip && !AACFontExtOK(file.pathExtension)) {
+        // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
+        if (cloud || !AACFontSniffExt(file.path)) return nil;
+    }
+    return file;
+}
+
+static NSString *gFontImportDiag;
+
+// Thu mọi tệp phông trong thư mục (kể cả thư mục con). Thử lần lượt 3 cách để thư mục nào cũng đọc được:
+// 1) đọc trong NSFileCoordinator, 2) đọc trực tiếp, 3) nhờ hệ thống nén cả thư mục thành .zip rồi giải nén.
+static NSArray<NSURL *> *AACFolderFonts(NSURL *u, NSString **tmpOut, NSMutableString *diag) {
+    NSMutableArray<NSURL *> *files = [NSMutableArray array];
+    __block NSUInteger seen = 0;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *keys = @[NSURLIsDirectoryKey, NSURLNameKey];
+    void (^scan)(NSURL *) = ^(NSURL *dirURL) {
+        NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:dirURL includingPropertiesForKeys:keys
+            options:NSDirectoryEnumerationSkipsPackageDescendants
+            errorHandler:^BOOL(NSURL *x, NSError *e) { return YES; }];
+        for (NSURL *child in en) {
+            @autoreleasepool {
+                seen++;
+                NSURL *f = AACFontCandidate(child);
+                if (f) [files addObject:f];
+            }
+        }
+        if (!seen) {
+            NSArray *flat = [fm contentsOfDirectoryAtURL:dirURL includingPropertiesForKeys:keys options:0 error:nil];
+            for (NSURL *child in flat) {
+                seen++;
+                NSURL *f = AACFontCandidate(child);
+                if (f) [files addObject:f];
+            }
+        }
+    };
+    NSError *e1 = nil;
+    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&e1 byAccessor:^(NSURL *d) { scan(d); }];
+    [diag appendFormat:@"A:%lu/%lu ", (unsigned long)files.count, (unsigned long)seen];
+    if (!files.count) {
+        scan(u);
+        [diag appendFormat:@"B:%lu/%lu ", (unsigned long)files.count, (unsigned long)seen];
+    }
+    if (!files.count) {
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"aacfontdir-%@", NSUUID.UUID.UUIDString]];
+        __block NSArray<NSURL *> *zf = nil;
+        NSError *e2 = nil;
+        NSFileCoordinator *co2 = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [co2 coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingForUploading error:&e2 byAccessor:^(NSURL *z) {
+            if (AACIsZip(z.path)) zf = AACZipExtractFonts(z.path, tmp);
+        }];
+        if (zf.count) {
+            [files addObjectsFromArray:zf];
+            if (tmpOut) *tmpOut = tmp;
+        } else {
+            [fm removeItemAtPath:tmp error:nil];
+        }
+        [diag appendFormat:@"C:%lu ", (unsigned long)zf.count];
+        if (e1 || e2) [diag appendFormat:@"(err %ld/%ld)", (long)e1.code, (long)e2.code];
+    }
+    return files;
+}
+
 // Nhập tệp hoặc cả thư mục (quét mọi thư mục con).
 static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     BOOL sec = [u startAccessingSecurityScopedResource];
     NSNumber *isDir = nil;
     [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
-    if (isDir.boolValue || u.hasDirectoryPath) {
-        // Thư mục từ ứng dụng Tệp/iCloud phải được đọc trong NSFileCoordinator,
-        // nếu không danh sách tệp bên trong sẽ rỗng.
-        NSMutableArray<NSURL *> *files = [NSMutableArray array];
-        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        NSError *cerr = nil;
-        [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&cerr byAccessor:^(NSURL *dirURL) {
-            NSFileManager *fm = NSFileManager.defaultManager;
-            NSArray *keys = @[NSURLIsDirectoryKey, NSURLNameKey];
-            NSMutableArray<NSURL *> *all = [NSMutableArray array];
-            NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:dirURL includingPropertiesForKeys:keys
-                options:NSDirectoryEnumerationSkipsPackageDescendants
-                errorHandler:^BOOL(NSURL *url, NSError *error) { return YES; }];
-            for (NSURL *child in en) [all addObject:child];
-            if (!all.count) {
-                NSArray *flat = [fm contentsOfDirectoryAtURL:dirURL includingPropertiesForKeys:keys options:0 error:nil];
-                if (flat.count) [all addObjectsFromArray:flat];
-            }
-            for (NSURL *child in all) {
-                @autoreleasepool {
-                    NSURL *file = child;
-                    NSString *n = child.lastPathComponent;
-                    if ([n hasPrefix:@"._"]) continue;
-                    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-                    if ([n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
-                        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-                        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
-                    }
-                    NSNumber *sub = nil;
-                    [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
-                    if (sub.boolValue) continue;
-                    BOOL zip = [file.pathExtension.lowercaseString isEqualToString:@"zip"];
-                    if (!zip && !AACFontExtOK(file.pathExtension)) {
-                        // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
-                        if (file != child || !AACFontSniffExt(file.path)) continue;
-                    }
-                    [files addObject:file];
-                }
-            }
-        }];
+    BOOL isFolder = isDir.boolValue || u.hasDirectoryPath;
+    NSMutableString *diag = [NSMutableString stringWithFormat:@"%@ · %@ · scope %@ · ",
+                             u.lastPathComponent ?: @"?", isFolder ? @"thư mục" : @"tệp", sec ? @"OK" : @"NO"];
+    if (isFolder) {
+        NSString *tmp = nil;
+        NSArray<NSURL *> *files = AACFolderFonts(u, &tmp, diag);
         for (NSURL *file in files) {
             @autoreleasepool {
                 AACFontImportOne(file, good, bad);
             }
         }
+        if (tmp) [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
     } else {
         AACFontImportOne(u, good, bad);
     }
+    gFontImportDiag = diag;
     if (sec) [u stopAccessingSecurityScopedResource];
 }
 
@@ -5911,6 +5961,8 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
             NSString *msg = (good || bad)
                 ? [NSString stringWithFormat:@"%@: %lu\n%@: %lu", AACL(@"Tệp đã nhập"), (unsigned long)good, AACL(@"Tệp lỗi"), (unsigned long)bad]
                 : AACL(@"Không tìm thấy tệp phông chữ.");
+            if (!good && gFontImportDiag.length) msg = [msg stringByAppendingFormat:@"\n\n%@", gFontImportDiag];
+            if (!urls.count) msg = @"Trình chọn không trả về mục nào.";
             UIAlertController *ac = [UIAlertController alertControllerWithTitle:good ? AACL(@"Đã nhập") : AACL(@"Không nhập được")
                 message:msg preferredStyle:UIAlertControllerStyleAlert];
             [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
@@ -10312,13 +10364,13 @@ static void IPATweaksIMTrackState(NSString *name) {
 }
 
 static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {
-    if (gIMEnabled) return UIApplicationStateActive;
+    if (gIMEnabled && !gDocPickerUp) return UIApplicationStateActive;
     return gIMOrigAppState ? ((NSInteger (*)(id, SEL))gIMOrigAppState)(self, _cmd) : UIApplicationStateActive;
 }
 
 static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {
     IPATweaksIMTrackState(name);
-    if (gIMEnabled && IPATweaksIMIsSuppressedName(name)) {
+    if (gIMEnabled && !gDocPickerUp && IPATweaksIMIsSuppressedName(name)) {
         gIMSuppressed++;
     } else if (gIMOrigPostName) {
         ((void (*)(id, SEL, id, id, id))gIMOrigPostName)(self, _cmd, name, obj, ui);
@@ -10327,7 +10379,7 @@ static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, i
 
 static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {
     if (n) IPATweaksIMTrackState(n.name);
-    if (gIMEnabled && n && IPATweaksIMIsSuppressedName(n.name)) {
+    if (gIMEnabled && !gDocPickerUp && n && IPATweaksIMIsSuppressedName(n.name)) {
         gIMSuppressed++;
     } else if (gIMOrigPost) {
         ((void (*)(id, SEL, id))gIMOrigPost)(self, _cmd, n);
@@ -10356,7 +10408,7 @@ static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {
 }
 
 static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
-    if (gIMEnabled) { gIMSuppressed++; return; }
+    if (gIMEnabled && !gDocPickerUp) { gIMSuppressed++; return; }
     Class cls = object_getClass(self);
     for (NSUInteger i = 0; i < gIMHookCount; i++) {
         if (gIMHooks[i].sel == _cmd && (gIMHooks[i].cls == cls || [self isKindOfClass:gIMHooks[i].cls])) {
