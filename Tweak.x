@@ -87,10 +87,6 @@ static __thread int gDepth;
 static inline int  AACDepthEnter(void)      { gDepth++; return 0; }
 static inline void AACDepthLeave(int *p)    { gDepth--; }
 #define AAC_DEPTH_SCOPE int _aacScope __attribute__((cleanup(AACDepthLeave))) = AACDepthEnter()
-// Bật khi trình chọn tệp/thư mục đang mở: mọi hook giao diện để nguyên (không tô màu, không đổi phông)
-// để trình chọn của hệ thống hoạt động như bình thường.
-static volatile BOOL gDocPickerUp;
-#define AAC_SKIP (gDepth > AAC_MAXDEPTH || gDocPickerUp)
 static BOOL        gInTry;
 static BOOL        gInTabFix;
 static BOOL        gInContents;
@@ -421,21 +417,87 @@ static BOOL AACFontExtOK(NSString *ext) {
     return [@[@"ttf", @"otf", @"ttc", @"otc", @"dfont", @"woff", @"woff2"] containsObject:ext.lowercaseString ?: @""];
 }
 
-// Nhận dạng phông theo nội dung (cho tệp không có đuôi hoặc sai đuôi).
-static NSString *AACFontSniffExt(NSString *path) {
+// ---- WOFF 1.0 -> sfnt (TTF/OTF). Trả về NULL nếu tệp hỏng. Bộ nhớ trả về cần free().
+typedef int (*AACUncompressFn)(unsigned char *dst, unsigned long *dstLen, const unsigned char *src, unsigned long srcLen);
+
+static inline uint32_t AACBE32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static inline uint16_t AACBE16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+static inline void AACPut32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static inline void AACPut16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+
+static uint8_t *AACWoffToSfnt(const uint8_t *in, size_t inLen, AACUncompressFn unz, size_t *outLen, uint32_t *flavorOut) {
+    if (!in || !unz || inLen < 44 || AACBE32(in) != 0x774F4646u) return NULL; // 'wOFF'
+    uint32_t flavor = AACBE32(in + 4);
+    uint16_t n = AACBE16(in + 12);
+    if (n == 0 || n > 512 || inLen < 44 + (size_t)n * 20) return NULL;
+    size_t total = 12 + (size_t)n * 16;
+    for (uint16_t i = 0; i < n; i++) {
+        const uint8_t *e = in + 44 + (size_t)i * 20;
+        uint32_t orig = AACBE32(e + 12);
+        if (orig > 0x10000000u) return NULL;
+        total += ((size_t)orig + 3) & ~(size_t)3;
+    }
+    uint8_t *out = (uint8_t *)calloc(1, total);
+    if (!out) return NULL;
+    uint16_t pow2 = 1, log2v = 0;
+    while ((uint32_t)pow2 * 2 <= n) { pow2 = (uint16_t)(pow2 * 2); log2v++; }
+    AACPut32(out, flavor);
+    AACPut16(out + 4, n);
+    AACPut16(out + 6, (uint16_t)(pow2 * 16));
+    AACPut16(out + 8, log2v);
+    AACPut16(out + 10, (uint16_t)(n * 16 - pow2 * 16));
+    size_t pos = 12 + (size_t)n * 16;
+    for (uint16_t i = 0; i < n; i++) {
+        const uint8_t *e = in + 44 + (size_t)i * 20;
+        uint32_t off = AACBE32(e + 4), comp = AACBE32(e + 8), orig = AACBE32(e + 12);
+        if ((size_t)off + comp > inLen || comp > orig) { free(out); return NULL; }
+        uint8_t *rec = out + 12 + (size_t)i * 16;
+        memcpy(rec, e, 4);
+        memcpy(rec + 4, e + 16, 4);
+        AACPut32(rec + 8, (uint32_t)pos);
+        AACPut32(rec + 12, orig);
+        if (comp == orig) {
+            memcpy(out + pos, in + off, orig);
+        } else {
+            unsigned long dl = orig;
+            if (unz(out + pos, &dl, in + off, comp) != 0 || dl != orig) { free(out); return NULL; }
+        }
+        pos += ((size_t)orig + 3) & ~(size_t)3;
+    }
+    if (outLen) *outLen = total;
+    if (flavorOut) *flavorOut = flavor;
+    return out;
+}
+
+// Nhận diện định dạng theo 4 byte đầu. dfont không có chữ ký nên trả về nil (khi đó dựa vào đuôi tệp).
+static NSString *AACFontSniff(NSString *path) {
     if (!path.length) return nil;
-    int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) return nil;
-    unsigned char b[4] = {0};
-    ssize_t n = read(fd, b, 4);
-    close(fd);
-    if (n < 4) return nil;
-    if ((b[0] == 0x00 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) || memcmp(b, "true", 4) == 0) return @"ttf";
-    if (memcmp(b, "OTTO", 4) == 0) return @"otf";
-    if (memcmp(b, "ttcf", 4) == 0) return @"ttc";
-    if (memcmp(b, "wOFF", 4) == 0) return @"woff";
-    if (memcmp(b, "wOF2", 4) == 0) return @"woff2";
+    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!h) return nil;
+    NSData *d = nil;
+    @try { d = [h readDataOfLength:4]; } @catch (NSException *e) { d = nil; }
+    [h closeFile];
+    if (d.length < 4) return nil;
+    uint32_t m = AACBE32((const uint8_t *)d.bytes);
+    if (m == 0x00010000u || m == 0x74727565u) return @"ttf";
+    if (m == 0x4F54544Fu) return @"otf";
+    if (m == 0x74746366u) return @"ttc";
+    if (m == 0x774F4646u) return @"woff";
+    if (m == 0x774F4632u) return @"woff2";
     return nil;
+}
+
+static AACUncompressFn AACZlibUncompress(void) {
+    static AACUncompressFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (AACUncompressFn)dlsym(RTLD_DEFAULT, "uncompress");
+        if (!fn) {
+            void *h = dlopen("/usr/lib/libz.1.dylib", RTLD_LAZY);
+            if (h) fn = (AACUncompressFn)dlsym(h, "uncompress");
+        }
+    });
+    return fn;
 }
 
 static NSArray<NSString *> *AACFontFiles(void) {
@@ -677,14 +739,15 @@ static NSDictionary *AACLangEnglish(void) {
     dispatch_once(&once, ^{
         t = @{
         @"Phông chữ": @"Fonts",
+        @"Bạn chưa thêm phông chữ nào.": @"You haven't added any fonts yet.",
         @"Cỡ chữ": @"Font size",
         @"Đặt lại": @"Reset",
-        @"Cỡ chữ: kéo thanh để chỉnh, áp dụng sau khi mở lại ứng dụng.": @"Font size: drag to adjust; applies after relaunch.",
+        @"Cỡ chữ: kéo thanh để đổi, áp dụng sau khi đóng hẳn và mở lại ứng dụng.": @"Font size: drag the slider to change it; applies after fully closing and reopening the app.",
         @"Hành vi": @"Behavior",
         @"Bàn phím": @"Keyboard",
         @"Màu nhấn": @"Accent color",
-        @"Phông riêng cho từng ứng dụng, áp dụng sau khi mở lại.": @"Per-app fonts; applied after relaunch.",
-        @"Nút mờ: chưa dùng được. B/I/U sáng khi chữ chọn có định dạng. TrollPad: phím tắt ở hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút ở góc phải dock.": @"Dimmed: unavailable. B/I/U light up for formatted selections. TrollPad: shortcuts in the suggestion bar.\nEnable Kayoko or CopyLog; button at the right of the dock.",
+        @"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại.": @"Fonts are saved per app and apply after relaunch.",
+        @"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.": @"Dimmed: no action available. B/I/U light up when the selection is formatted. TrollPad moves shortcuts to the suggestion bar.\nEnable either Kayoko or CopyLog; its button sits at the right of the dock.",
         @"Bật phông chữ tuỳ chỉnh": @"Enable custom font",
         @"Quản lý phông chữ": @"Manage fonts",
         @"Từ Tệp": @"From Files",
@@ -698,21 +761,20 @@ static NSDictionary *AACLangEnglish(void) {
         @"Tự động theo độ đậm": @"Automatic by weight",
         @"Xoá phông chữ này": @"Delete this font",
         @"Chọn từ phông chữ đã cài…": @"Choose from installed fonts…",
-        @"Chọn tệp phông…": @"Choose font files…",
-        @"Thư mục: mở thư mục rồi bấm Mở. Không được thì dùng Chọn tệp phông: chọn nhiều tệp hoặc một tệp .zip.": @"Folder: open it, then tap Open. If that fails, use Choose font files to pick several files or a .zip.",
-        @"Chọn thư mục phông…": @"Choose font folder…",
+        @"Thêm từ Tệp…": @"Add from Files…",
+        @"Thêm từ Thư mục…": @"Add from Folder…",
         @"Tệp đã nhập": @"Files imported",
         @"Tệp lỗi": @"Files failed",
         @"Không tìm thấy tệp phông chữ.": @"No font files found.",
         @"Chạy nền (Keep-Alive)": @"Background running (Keep-Alive)",
-        @"Giữ ứng dụng chạy khi ở nền hoặc khoá màn hình.": @"Keeps the app running in background or when locked.",
-        @"Giữ ứng dụng chạy nền (tự khai báo).": @"Keeps the app running in background (auto-declared).",
-        @"Chưa khai báo nền âm thanh, hãy bật Khai báo chạy nền.": @"No audio background mode; turn on Declare background mode.",
+        @"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.": @"Keeps the app active in the background or when the screen is locked.",
+        @"Giữ ứng dụng hoạt động khi chạy nền (khai báo tự động).": @"Keeps the app active in the background (auto-declared).",
+        @"Chưa khai báo nền âm thanh — bật Khai báo chạy nền.": @"No audio background mode declared — turn on Declare background mode.",
         @"Khai báo chạy nền": @"Declare background mode",
         @"Info.plist đã có sẵn chế độ nền.": @"Info.plist already has a background mode.",
-        @"Tự thêm chế độ nền, không sửa Info.plist.": @"Adds the background mode, no Info.plist edit.",
+        @"Tự thêm chế độ nền, không cần sửa Info.plist.": @"Adds the background mode automatically, no Info.plist edit needed.",
         @"Ẩn thanh trạng thái": @"Hide status bar",
-        @"Ẩn giờ, pin, sóng.": @"Hides clock, battery and signal.",
+        @"Ẩn giờ, pin, sóng ở đầu màn hình.": @"Hides the clock, battery and signal at the top of the screen.",
         @"Ẩn thanh Home": @"Hide Home bar",
         @"Thanh Home tự ẩn khi không chạm.": @"Hides the Home bar when idle.",
         @"Xoá lịch sử bảng tạm…": @"Clear clipboard history…",
@@ -726,7 +788,7 @@ static NSDictionary *AACLangEnglish(void) {
         @"Chọn màu…": @"Choose color…",
         @"Lỗi crash lần trước": @"Last crash error",
         @"Mở lại ứng dụng": @"Reopen the app",
-        @"Đóng hẳn rồi mở lại để áp dụng phông.": @"Fully close and reopen to apply the font.",
+        @"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.": @"Fully close and reopen the app to apply the font.",
         @"Đã hiểu": @"Got it",
         @"Không nhập được": @"Could not import",
         @"Đóng": @"Close",
@@ -759,18 +821,18 @@ static NSDictionary *AACLangEnglish(void) {
         @"Xoá lịch sử": @"Clear history",
         @"Lịch sử ♡": @"History ♡",
         @"♥ Yêu thích": @"♥ Favorites",
-        @"Chưa có mục yêu thích\nVuốt trái một mục ở Lịch sử để thêm": @"No favorites yet\nSwipe left on a History item to add",
+        @"Chưa có mục yêu thích\nVuốt sang trái một mục trong Lịch sử để thêm": @"No favorites yet\nSwipe left on an item in History to add one",
         @"Chưa có nội dung nào được sao chép": @"Nothing has been copied yet",
         @"Xoá tất cả mục yêu thích?": @"Delete all favorites?",
-        @"Xoá lịch sử? Mục yêu thích vẫn được giữ.": @"Clear history? Favorites are kept.",
+        @"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại.": @"Clear clipboard history? Favorites are kept.",
         @"Xoá mục yêu thích": @"Delete favorites",
         @"Bỏ thích": @"Unlike",
         @"Chỉ hiện mục yêu thích": @"Show favorites only",
         @"mục yêu thích": @"favorites",
         @"mục đã chép": @"copied items",
-        @"Chưa có mục yêu thích\nGiữ một thẻ, chọn Yêu thích để thêm": @"No favorites yet\nHold a card, choose Favorite to add",
+        @"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm": @"No favorites yet\nHold a card, then choose Favorite to add one",
         @"Lần chạy trước bị crash": @"The last run crashed",
-        @"Đã chép nhật ký lỗi, hãy gửi cho tác giả. Xem lại ở Cài đặt → Lỗi crash lần trước.": @"Crash log copied; send it to the developer. See Settings → Last crash error.",
+        @"Nhật ký lỗi đã được sao chép. Hãy gửi cho tác giả để khắc phục. Xem lại tại Cài đặt → Lỗi crash lần trước.": @"The crash log has been copied. Send it to the developer for a fix. View it again in Settings → Last crash error.",
         @"Ngôn ngữ": @"Language",
         @"Thêm bản dịch": @"Add translation",
         @"Nhập mã ngôn ngữ…": @"Enter language code…",
@@ -781,27 +843,27 @@ static NSDictionary *AACLangEnglish(void) {
         @"Đang dịch…": @"Translating…",
         @"Đã thêm bản dịch": @"Translation added",
         @"Dịch thất bại: %@": @"Translation failed: %@",
-        @"Dịch tự động bằng Google Translate, lưu trên máy. Vài mục cần mở lại ứng dụng.": @"Auto-translated with Google Translate, saved on device. Some items need a relaunch.",
+        @"Bản dịch được tạo tự động bằng Google Translate và lưu trên thiết bị. Một số mục cần mở lại ứng dụng.": @"Translations are generated by Google Translate and stored on device. Some items require relaunching the app.",
         @"Dịch dylib ngoài": @"Translate external dylib",
-        @"Dịch chữ ngoại ngữ của dylib khác.": @"Translates foreign text from other dylibs.",
+        @"Dịch chữ ngoại ngữ do dylib khác hiển thị trong ứng dụng.": @"Translates foreign text shown by other dylibs in the app.",
         @"Dylib cần dịch": @"Dylib to translate",
         @"Tất cả chữ ngoại ngữ": @"All foreign text",
-        @"Dịch mọi chữ không phải Latin": @"Translates all non-Latin text",
+        @"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái…)": @"Translates all non-Latin text (Chinese, Japanese, Korean, Russian, Thai…)",
         @"Chưa được nạp": @"Not loaded",
         @"Dịch trước toàn bộ chuỗi": @"Pre-translate all strings",
         @"Nhập bản dịch (.json / .strings)…": @"Import translations (.json / .strings)…",
-        @"Dùng bản dịch riêng thay bản dịch tự động": @"Use your own translations instead of machine ones",
+        @"Dùng bản dịch riêng thay cho bản dịch tự động": @"Use your own translations instead of machine translation",
         @"Xoá bộ nhớ dịch…": @"Clear translation memory…",
         @"Xoá bộ nhớ dịch": @"Clear translation memory",
         @"Xoá bộ nhớ dịch tự động": @"Clear automatic translations",
         @"Xoá cả bản dịch nhập tay": @"Also clear imported translations",
         @"Bộ nhớ dịch: %lu chuỗi · nhập tay: %lu": @"Translation memory: %lu strings · imported: %lu",
-        @"Đang dịch %lu chuỗi ở nền, chữ tự cập nhật khi xong.": @"Translating %lu strings in background; text updates when done.",
-        @"“Tất cả chữ ngoại ngữ” dịch chuỗi khi hiện ra. Chọn dylib cụ thể để dịch trước.": @"“All foreign text” translates strings as they appear. Pick specific dylibs to pre-translate.",
+        @"Đang dịch %lu chuỗi ở nền, văn bản sẽ tự cập nhật khi xong.": @"Translating %lu strings in the background; text updates automatically when done.",
+        @"Ở chế độ “Tất cả chữ ngoại ngữ”, chuỗi được dịch khi hiện trên màn hình. Chọn dylib cụ thể để dịch trước.": @"In “All foreign text” mode, strings are translated as they appear. Select specific dylibs to pre-translate.",
         @"Chưa thấy dylib nào đang chạy trong ứng dụng": @"None of the selected dylibs is running in the app",
         @"Dylib đã nạp: %lu/%lu · chuỗi cần dịch: %lu · đã dịch: %lu": @"Loaded dylibs: %lu/%lu · strings to translate: %lu · translated: %lu",
-        @"Không thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings in the selected dylibs. Check they are injected or choose “All foreign text”.",
-        @"Chọn được nhiều dylib; chỉ chữ của chúng được dịch. Không thấy chữ thì chọn “Tất cả chữ ngoại ngữ”.": @"Select one or more dylibs; only their text is translated. If nothing shows, choose “All foreign text”.",
+        @"Không tìm thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã được tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.": @"No foreign strings found in the selected dylibs. Check that they are injected, or choose “All foreign text”.",
+        @"Có thể chọn nhiều dylib. Chỉ chữ của dylib đã chọn được dịch; bài viết và tin nhắn giữ nguyên. Không tìm thấy chữ của dylib thì chọn “Tất cả chữ ngoại ngữ”.": @"Multiple dylibs can be selected. Only their text is translated; posts and messages stay unchanged. If a dylib's text isn't found, choose “All foreign text”.",
         @"Đã nhập": @"Imported",
         @"Đã nhập %lu bản dịch.": @"Imported %lu translations.",
         @"Tệp không chứa bản dịch hợp lệ (.json hoặc .strings).": @"The file contains no valid translations (.json or .strings).",
@@ -810,12 +872,12 @@ static NSDictionary *AACLangEnglish(void) {
         @"Có %lu chuỗi đã dịch. Chọn định dạng tệp.": @"%lu strings translated. Choose a file format.",
         @"Tệp .strings": @".strings file",
         @"Tệp .json": @".json file",
-        @"Chưa có bản dịch. Chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.": @"Nothing to export yet. Run “Pre-translate all strings” or use the app for a while.",
+        @"Chưa có bản dịch để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.": @"No translations to export yet. Run “Pre-translate all strings” or use the app for a while.",
         @"Không xuất được": @"Export failed",
         @"Không thể ghi tệp dịch.": @"The translation file could not be written.",
         @"Công cụ dịch": @"Translation engine",
-        @"Công cụ lỗi sẽ tự đổi sang công cụ khác. Xoá bộ nhớ dịch để dịch lại.": @"A failing engine is switched automatically. Clear the translation memory to retranslate.",
-        @"Tự dịch sang tiếng Việt (Google/Yandex/Bing). Chữ Latin chỉ dịch khi chọn dylib. Không dịch chữ dạng ảnh, SwiftUI/Metal. Tắt cần mở lại ứng dụng.": @"Auto-translates into Vietnamese (Google/Yandex/Bing). Latin text only when a dylib is selected. Image and SwiftUI/Metal text not supported. Turning off needs a relaunch.",
+        @"Công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch đã lưu được giữ nguyên; xoá bộ nhớ dịch để dịch lại bằng công cụ mới.": @"If an engine fails, another is used automatically. Saved translations are kept; clear the translation memory to retranslate with the new engine.",
+        @"Tự nhận diện và dịch sang tiếng Việt bằng Google, Yandex hoặc Bing; công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch lưu trên thiết bị và hiển thị ngay. Chữ Latin chỉ được dịch khi chọn dylib cụ thể. Không hỗ trợ chữ dạng ảnh hoặc SwiftUI/Metal. Tắt cần mở lại ứng dụng.": @"Auto-detects and translates into Vietnamese using Google, Yandex or Bing, switching engines on failure. Translations are stored on device and applied instantly. Latin text is translated only when a specific dylib is selected. Text rendered as images or by SwiftUI/Metal is not supported. Turning off requires relaunching the app.",
         };
     });
     return t;
@@ -2095,7 +2157,7 @@ static NSString *AACExtTr(NSString *s) {
 static NSAttributedString *AACExtTrAttr(NSAttributedString *a) {
     if (!a.length) return a;
     NSString *s = a.string;
-    if (!AACExtNeeds(s) || [s containsString:@""]) return a;
+    if (!AACExtNeeds(s) || [s containsString:@"\uFFFC"]) return a;
     NSString *t = AACExtTr(s);
     if (!t || [t isEqualToString:s]) return a;
     NSDictionary *at = [a attributesAtIndex:0 effectiveRange:NULL];
@@ -2264,7 +2326,7 @@ static void AACExtFixLabel(UILabel *lb) {
         }
         if (!t.length || [t isEqualToString:s]) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@""]) return;
+        if (!a.length || [a.string containsString:@"\uFFFC"]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -2349,7 +2411,7 @@ static void AACExtPendAdd(id owner) {
 static NSAttributedString *AACExtForcedAttr(NSAttributedString *a) {
     if (!a.length || a.length > 600) return a;
     NSString *s = a.string;
-    if ([s containsString:@""]) return a;
+    if ([s containsString:@"\uFFFC"]) return a;
     NSString *t = AACExtResolveForced(s);
     if (!t.length || [t isEqualToString:s]) return a;
     return [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
@@ -2405,7 +2467,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
                 }
             } else if ([a isKindOfClass:NSAttributedString.class] && [r isKindOfClass:NSAttributedString.class]) {
                 NSAttributedString *at0 = (NSAttributedString *)a;
-                if (at0.length && at0.length <= 600 && ![at0.string containsString:@""] &&
+                if (at0.length && at0.length <= 600 && ![at0.string containsString:@"\uFFFC"] &&
                     AACExtHasForeign(((NSAttributedString *)r).string) && AACExtOrigin(owner, ra)) {
                     NSAttributedString *n0 = AACExtForcedAttr(at0);
                     if (n0 != at0) return n0;
@@ -2430,7 +2492,7 @@ static id AACExtArgX(id a, id owner, const void *ra) {
         if ([a isKindOfClass:NSAttributedString.class]) {
             NSAttributedString *at = (NSAttributedString *)a;
             NSString *s = at.string;
-            if (!s.length || s.length > 600 || [s containsString:@""]) return a;
+            if (!s.length || s.length > 600 || [s containsString:@"\uFFFC"]) return a;
             if (!(AACExtHasForeign(s) || AACExtLatinPhrase(s))) return a;
             if (!AACExtOrigin(owner, ra)) return a;
             NSAttributedString *n = AACExtForcedAttr(at);
@@ -2904,7 +2966,7 @@ static void AACExtForceLabel(UILabel *lb) {
         NSString *t = AACExtForceStr(s);
         if (!t.length) return;
         NSAttributedString *a = lb.attributedText;
-        if (!a.length || [a.string containsString:@""]) return;
+        if (!a.length || [a.string containsString:@"\uFFFC"]) return;
         lb.attributedText = [[NSAttributedString alloc] initWithString:t attributes:[a attributesAtIndex:0 effectiveRange:NULL]];
     } @catch (__unused id x) {}
 }
@@ -5155,7 +5217,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return s == 1 ? AACL(@"Dịch tự động bằng Google Translate, lưu trên máy. Vài mục cần mở lại ứng dụng.") : nil;
+    return s == 1 ? AACL(@"Bản dịch được tạo tự động bằng Google Translate và lưu trên thiết bị. Một số mục cần mở lại ứng dụng.") : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -5229,7 +5291,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 1 + (NSInteger)self.imgs.count; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    return AACL(@"Chọn được nhiều dylib; chỉ chữ của chúng được dịch. Không thấy chữ thì chọn “Tất cả chữ ngoại ngữ”.");
+    return AACL(@"Có thể chọn nhiều dylib. Chỉ chữ của dylib đã chọn được dịch; bài viết và tin nhắn giữ nguyên. Không tìm thấy chữ của dylib thì chọn “Tất cả chữ ngoại ngữ”.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -5237,7 +5299,7 @@ static BOOL HostDeclaresAudioRaw(void) {
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     if (ip.row == 0) {
         c.textLabel.text = AACL(@"Tất cả chữ ngoại ngữ");
-        c.detailTextLabel.text = AACL(@"Dịch mọi chữ không phải Latin");
+        c.detailTextLabel.text = AACL(@"Dịch mọi chữ không phải Latin (Trung, Nhật, Hàn, Nga, Thái…)");
         c.accessoryType = gExtDylibs.count ? UITableViewCellAccessoryNone : UITableViewCellAccessoryCheckmark;
         return c;
     }
@@ -5278,7 +5340,7 @@ static BOOL HostDeclaresAudioRaw(void) {
 // ---- Màn hình "Quản lý phông chữ".
 static void AACFontNotice(UIViewController *vc) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Mở lại ứng dụng")
-        message:AACL(@"Đóng hẳn rồi mở lại để áp dụng phông.") preferredStyle:UIAlertControllerStyleAlert];
+        message:AACL(@"Đóng hẳn và mở lại ứng dụng để áp dụng phông chữ.") preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:ac animated:YES completion:nil];
 }
@@ -5310,354 +5372,110 @@ static void AACFontRemoveFamily(NSString *family, BOOL installed) {
     if ([[d dictionaryForKey:kFontSelKey][@"family"] isEqual:family]) AACFontClearSelection();
 }
 
-// ---- Nhập phông từ tệp .zip (stored/deflate), không cần thư viện ngoài ----
-typedef size_t (*AACDecodeFn)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
-static AACDecodeFn AACZipInflater(void) {
-    static AACDecodeFn fn;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fn = (AACDecodeFn)dlsym(RTLD_DEFAULT, "compression_decode_buffer");
-        if (!fn) {
-            void *h = dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY);
-            if (h) fn = (AACDecodeFn)dlsym(h, "compression_decode_buffer");
-        }
-    });
-    return fn;
-}
-static inline uint16_t AACRd16(const uint8_t *q) { return (uint16_t)(q[0] | (q[1] << 8)); }
-static inline uint32_t AACRd32(const uint8_t *q) {
-    return (uint32_t)q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
-}
-
-
-// ---- UTType nạp lúc chạy: nhiều app không liên kết UniformTypeIdentifiers nên NSClassFromString trả nil,
-// khi đó trình chọn rơi về API cũ và KHÔNG chọn được thư mục. Nạp framework thủ công để luôn dùng API mới.
-static Class AACUTTypeClass(void) {
-    static Class c;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        c = NSClassFromString(@"UTType");
-        if (!c) {
-            dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", RTLD_NOW);
-            c = NSClassFromString(@"UTType");
-        }
-    });
-    return c;
-}
-static id AACUTTypeID(NSString *ident) {
-    Class c = AACUTTypeClass();
-    SEL sel = NSSelectorFromString(@"typeWithIdentifier:");
-    if (!c || ![c respondsToSelector:sel]) return nil;
-    return ((id (*)(id, SEL, NSString *))objc_msgSend)(c, sel, ident);
-}
-static id AACUTTypeExt(NSString *ext) {
-    Class c = AACUTTypeClass();
-    SEL sel = NSSelectorFromString(@"typeWithFilenameExtension:");
-    if (!c || ![c respondsToSelector:sel]) return nil;
-    return ((id (*)(id, SEL, NSString *))objc_msgSend)(c, sel, ext);
-}
-
-static inline uint16_t AACRd16be(const uint8_t *q) { return (uint16_t)((q[0] << 8) | q[1]); }
-static inline uint32_t AACRd32be(const uint8_t *q) {
-    return ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | (uint32_t)q[3];
-}
-static inline void AACWr16be(uint8_t *q, uint16_t v) { q[0] = (uint8_t)(v >> 8); q[1] = (uint8_t)v; }
-static inline void AACWr32be(uint8_t *q, uint32_t v) {
-    q[0] = (uint8_t)(v >> 24); q[1] = (uint8_t)(v >> 16); q[2] = (uint8_t)(v >> 8); q[3] = (uint8_t)v;
-}
-
-// WOFF 1.0 -> sfnt (ttf/otf) để CoreText đăng ký được. WOFF2 (Brotli) iOS không hỗ trợ nên bỏ qua.
-static NSData *AACWoffToSfnt(NSData *woff, NSString **extOut) {
-    const uint8_t *w = (const uint8_t *)woff.bytes;
-    size_t n = woff.length;
-    if (n < 44 || memcmp(w, "wOFF", 4) != 0) return nil;
-    AACDecodeFn inf = AACZipInflater();
-    if (!inf) return nil;
-    uint32_t flavor = AACRd32be(w + 4);
-    uint32_t nt = AACRd16be(w + 12);
-    if (nt == 0 || nt > 256 || n < 44 + 20 * (size_t)nt) return nil;
-    size_t need = 12 + 16 * (size_t)nt;
-    for (uint32_t i = 0; i < nt; i++) {
-        const uint8_t *e = w + 44 + 20 * (size_t)i;
-        uint32_t orig = AACRd32be(e + 12);
-        if (orig > 128u * 1024u * 1024u) return nil;
-        need += ((size_t)orig + 3) & ~(size_t)3;
-        if (need > 256u * 1024u * 1024u) return nil;
+// Hiện hộp thoại khi màn hình đã rảnh (picker đang đóng thì presentViewController bị bỏ qua âm thầm).
+static void AACPresentLater(UIViewController *host, UIViewController *vc, int tries) {
+    if (!host || !vc) return;
+    if (host.presentedViewController && tries > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            AACPresentLater(host, vc, tries - 1);
+        });
+        return;
     }
-    NSMutableData *out = [NSMutableData dataWithLength:need];
-    uint8_t *o = (uint8_t *)out.mutableBytes;
-    uint32_t pow2 = 1, sel = 0;
-    while ((pow2 << 1) <= nt) { pow2 <<= 1; sel++; }
-    AACWr32be(o, flavor);
-    AACWr16be(o + 4, (uint16_t)nt);
-    AACWr16be(o + 6, (uint16_t)(pow2 * 16));
-    AACWr16be(o + 8, (uint16_t)sel);
-    AACWr16be(o + 10, (uint16_t)(nt * 16 - pow2 * 16));
-    size_t pos = 12 + 16 * (size_t)nt;
-    for (uint32_t i = 0; i < nt; i++) {
-        const uint8_t *e = w + 44 + 20 * (size_t)i;
-        uint32_t off = AACRd32be(e + 4), comp = AACRd32be(e + 8), orig = AACRd32be(e + 12), sum = AACRd32be(e + 16);
-        if ((size_t)off + comp > n) return nil;
-        if (comp == orig) {
-            memcpy(o + pos, w + off, orig);
-        } else if (comp < orig && comp > 6) {
-            // Dữ liệu zlib: bỏ 2 byte đầu và 4 byte adler32 cuối, còn lại là deflate thô.
-            size_t got = inf(o + pos, orig, w + off + 2, (size_t)comp - 6, NULL, 0x205 /* COMPRESSION_ZLIB */);
-            if (got != orig) return nil;
-        } else {
-            return nil;
-        }
-        uint8_t *r = o + 12 + 16 * (size_t)i;
-        memcpy(r, e, 4);
-        AACWr32be(r + 4, sum);
-        AACWr32be(r + 8, (uint32_t)pos);
-        AACWr32be(r + 12, orig);
-        pos += ((size_t)orig + 3) & ~(size_t)3;
-    }
-    if (extOut) *extOut = (flavor == 0x4F54544Fu) ? @"otf" : @"ttf";
-    return out;
+    [host presentViewController:vc animated:YES completion:nil];
 }
 
 // Chép một tệp vào kho phông. Trùng tên nhưng khác nội dung thì đổi tên, không ghi đè.
-// Tệp .woff được đổi sang ttf/otf trước khi lưu.
+// Nhận TTF/OTF/TTC/OTC/dfont trực tiếp; WOFF được đổi sang TTF/OTF. WOFF2 chưa hỗ trợ.
+static BOOL AACFontStore(NSString *srcPath, NSString *name) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *ext = name.pathExtension.lowercaseString ?: @"";
+    NSString *kind = AACFontSniff(srcPath);
+    if (!kind) {
+        if (!AACFontExtOK(ext)) return NO;
+        kind = ext;
+    }
+    if ([kind isEqualToString:@"woff2"]) return NO;
+    NSData *conv = nil;
+    NSString *outExt = kind;
+    if ([kind isEqualToString:@"woff"]) {
+        NSData *raw = [NSData dataWithContentsOfFile:srcPath options:NSDataReadingMappedIfSafe error:nil];
+        size_t ol = 0;
+        uint32_t fl = 0;
+        uint8_t *buf = raw.length ? AACWoffToSfnt((const uint8_t *)raw.bytes, raw.length, AACZlibUncompress(), &ol, &fl) : NULL;
+        if (!buf) return NO;
+        conv = [NSData dataWithBytesNoCopy:buf length:ol freeWhenDone:YES];
+        outExt = (fl == 0x4F54544Fu) ? @"otf" : @"ttf";
+    }
+    NSString *base = name.stringByDeletingPathExtension;
+    if (!base.length) base = @"font";
+    NSString *dir = AACFontsDir();
+    NSString *dest = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:outExt]];
+    for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
+        BOOL same = conv ? [conv isEqualToData:[NSData dataWithContentsOfFile:dest]]
+                         : [fm contentsEqualAtPath:dest andPath:srcPath];
+        if (same) return YES;
+        dest = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, outExt]];
+    }
+    if (conv) {
+        if (![conv writeToFile:dest atomically:YES]) return NO;
+    } else if (![fm copyItemAtPath:srcPath toPath:dest error:nil]) {
+        return NO;
+    }
+    if (!AACFontPSName(dest).length) { [fm removeItemAtPath:dest error:nil]; return NO; }
+    return YES;
+}
+
 static BOOL AACFontImportFile(NSURL *u) {
     __block BOOL result = NO;
-    // Tệp iCloud chưa tải về: yêu cầu tải trước khi đọc.
-    [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:u error:nil];
+    __block BOOL ran = NO;
     NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
     [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *src) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        NSString *ext = u.pathExtension.lowercaseString;
-        NSString *base = u.lastPathComponent;
-        if (AACFontExtOK(ext)) base = base.stringByDeletingPathExtension;
-        else ext = AACFontSniffExt(src.path);
-        if (!ext.length) return;
-        if (!base.length) base = @"Font";
-        NSString *srcPath = src.path;
-        NSString *tmpConv = nil;
-        if ([ext isEqualToString:@"woff"]) {
-            NSData *wd = [NSData dataWithContentsOfFile:src.path options:NSDataReadingMappedIfSafe error:nil];
-            NSString *nx = nil;
-            NSData *sf = wd ? AACWoffToSfnt(wd, &nx) : nil;
-            if (!sf.length || !nx.length) return;
-            tmpConv = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                       [NSString stringWithFormat:@"aacwoff-%@.%@", NSUUID.UUID.UUIDString, nx]];
-            if (![sf writeToFile:tmpConv atomically:YES]) return;
-            srcPath = tmpConv;
-            ext = nx;
-        } else if ([ext isEqualToString:@"woff2"]) {
-            return;
-        }
-        NSString *dest = [AACFontsDir() stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]];
-        BOOL same = NO;
-        for (int i = 2; [fm fileExistsAtPath:dest]; i++) {
-            if ([fm contentsEqualAtPath:dest andPath:srcPath]) { same = YES; break; }
-            dest = [AACFontsDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.%@", base, i, ext]];
-        }
-        if (same) {
-            result = YES;
-        } else if ([fm copyItemAtPath:srcPath toPath:dest error:nil]) {
-            if (AACFontPSName(dest).length) result = YES;
-            else [fm removeItemAtPath:dest error:nil];
-        }
-        if (tmpConv) [fm removeItemAtPath:tmpConv error:nil];
+        ran = YES;
+        result = AACFontStore(src.path, u.lastPathComponent);
     }];
+    if (!ran) result = AACFontStore(u.path, u.lastPathComponent);   // phối hợp truy cập thất bại: đọc thẳng
     return result;
-}
-
-static BOOL AACIsZip(NSString *path) {
-    if ([path.pathExtension.lowercaseString isEqualToString:@"zip"]) return YES;
-    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
-    NSData *head = [fh readDataOfLength:4];
-    [fh closeFile];
-    return head.length == 4 && AACRd32((const uint8_t *)head.bytes) == 0x04034b50;
-}
-
-// Giải nén các tệp phông trong .zip vào outDir, trả về danh sách tệp đã giải nén.
-static NSArray<NSURL *> *AACZipExtractFonts(NSString *zipPath, NSString *outDir) {
-    NSMutableArray<NSURL *> *out = [NSMutableArray array];
-    NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length < 22 || data.length > 512u * 1024u * 1024u) return out;
-    const uint8_t *b = (const uint8_t *)data.bytes;
-    size_t n = data.length;
-    size_t eocd = SIZE_MAX;
-    size_t lo = n > 22 + 65535 ? n - 22 - 65535 : 0;
-    for (size_t i = n - 22; ; i--) {
-        if (AACRd32(b + i) == 0x06054b50) { eocd = i; break; }
-        if (i == lo) break;
-    }
-    if (eocd == SIZE_MAX) return out;
-    uint16_t count = AACRd16(b + eocd + 10);
-    uint32_t cdSize = AACRd32(b + eocd + 12), cdOff = AACRd32(b + eocd + 16);
-    if ((size_t)cdOff + cdSize > n) return out;
-    NSFileManager *fm = NSFileManager.defaultManager;
-    size_t p = cdOff;
-    for (uint32_t k = 0; k < count && k < 4096; k++) {
-        @autoreleasepool {
-            if (p + 46 > n || AACRd32(b + p) != 0x02014b50) break;
-            uint16_t flags = AACRd16(b + p + 8), method = AACRd16(b + p + 10);
-            uint32_t csize = AACRd32(b + p + 20), usize = AACRd32(b + p + 24);
-            uint16_t nl = AACRd16(b + p + 28), xl = AACRd16(b + p + 30), cl = AACRd16(b + p + 32);
-            uint32_t lho = AACRd32(b + p + 42);
-            if (p + 46 + nl > n) break;
-            NSString *name = [[NSString alloc] initWithBytes:b + p + 46 length:nl encoding:NSUTF8StringEncoding];
-            if (!name) name = [[NSString alloc] initWithBytes:b + p + 46 length:nl encoding:NSISOLatin1StringEncoding];
-            p += 46 + (size_t)nl + xl + cl;
-            if (!name.length || [name hasSuffix:@"/"] || [name containsString:@"__MACOSX"]) continue;
-            NSString *file = name.lastPathComponent;
-            if (!file.length || [file hasPrefix:@"."]) continue;
-            if ((flags & 1) || csize == 0xFFFFFFFFu || usize == 0xFFFFFFFFu) continue;
-            if (usize == 0 || usize > 64u * 1024u * 1024u) continue;
-            if (file.pathExtension.length && !AACFontExtOK(file.pathExtension)) continue;
-            if ((size_t)lho + 30 > n || AACRd32(b + lho) != 0x04034b50) continue;
-            size_t ds = (size_t)lho + 30 + AACRd16(b + lho + 26) + AACRd16(b + lho + 28);
-            if (ds + csize > n) continue;
-            NSData *raw = nil;
-            if (method == 0) {
-                if (csize != usize) continue;
-                raw = [NSData dataWithBytes:b + ds length:csize];
-            } else if (method == 8) {
-                AACDecodeFn fn = AACZipInflater();
-                if (!fn) continue;
-                NSMutableData *m = [NSMutableData dataWithLength:usize];
-                size_t got = fn((uint8_t *)m.mutableBytes, usize, b + ds, csize, NULL, 0x205 /* COMPRESSION_ZLIB */);
-                if (got != usize) continue;
-                raw = m;
-            } else continue;
-            NSString *dir = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", k]];
-            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-            NSString *dest = [dir stringByAppendingPathComponent:file];
-            if ([raw writeToFile:dest atomically:YES]) [out addObject:[NSURL fileURLWithPath:dest]];
-        }
-    }
-    return out;
-}
-
-// Nhập một tệp: tệp phông, hoặc tệp .zip chứa phông.
-static void AACFontImportOne(NSURL *file, NSUInteger *good, NSUInteger *bad) {
-    if (file.isFileURL && AACIsZip(file.path)) {
-        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                         [NSString stringWithFormat:@"aacfontzip-%@", NSUUID.UUID.UUIDString]];
-        __block NSArray<NSURL *> *files = nil;
-        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        [co coordinateReadingItemAtURL:file options:NSFileCoordinatorReadingWithoutChanges error:NULL byAccessor:^(NSURL *src) {
-            files = AACZipExtractFonts(src.path, tmp);
-        }];
-        if (!files.count) (*bad)++;
-        for (NSURL *f in files) {
-            @autoreleasepool {
-                if (AACFontImportFile(f)) (*good)++; else (*bad)++;
-            }
-        }
-        [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
-        return;
-    }
-    if (AACFontImportFile(file)) (*good)++; else (*bad)++;
-}
-
-// Lọc một mục trong thư mục: trả về URL cần nhập (tệp phông hoặc .zip) hoặc nil.
-static NSURL *AACFontCandidate(NSURL *child) {
-    NSString *n = child.lastPathComponent;
-    if (!n.length || [n hasPrefix:@"._"]) return nil;
-    NSURL *file = child;
-    BOOL cloud = NO;
-    // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
-    if ([n hasPrefix:@"."] && [n.pathExtension.lowercaseString isEqualToString:@"icloud"]) {
-        NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
-        if (!real.length) return nil;
-        file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
-        cloud = YES;
-    }
-    NSNumber *sub = nil;
-    [child getResourceValue:&sub forKey:NSURLIsDirectoryKey error:nil];
-    if (sub.boolValue) return nil;
-    BOOL zip = [file.pathExtension.lowercaseString isEqualToString:@"zip"];
-    if (!zip && !AACFontExtOK(file.pathExtension)) {
-        // Tệp không có đuôi phông: chỉ nhập khi nội dung đúng là phông.
-        if (cloud || !AACFontSniffExt(file.path)) return nil;
-    }
-    return file;
-}
-
-static NSString *gFontImportDiag;
-
-// Thu mọi tệp phông trong thư mục (kể cả thư mục con). Thử lần lượt 3 cách để thư mục nào cũng đọc được:
-// 1) đọc trong NSFileCoordinator, 2) đọc trực tiếp, 3) nhờ hệ thống nén cả thư mục thành .zip rồi giải nén.
-static NSArray<NSURL *> *AACFolderFonts(NSURL *u, NSString **tmpOut, NSMutableString *diag) {
-    NSMutableArray<NSURL *> *files = [NSMutableArray array];
-    __block NSUInteger seen = 0;
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray *keys = @[NSURLIsDirectoryKey, NSURLNameKey];
-    void (^scan)(NSURL *) = ^(NSURL *dirURL) {
-        NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:dirURL includingPropertiesForKeys:keys
-            options:NSDirectoryEnumerationSkipsPackageDescendants
-            errorHandler:^BOOL(NSURL *x, NSError *e) { return YES; }];
-        for (NSURL *child in en) {
-            @autoreleasepool {
-                seen++;
-                NSURL *f = AACFontCandidate(child);
-                if (f) [files addObject:f];
-            }
-        }
-        if (!seen) {
-            NSArray *flat = [fm contentsOfDirectoryAtURL:dirURL includingPropertiesForKeys:keys options:0 error:nil];
-            for (NSURL *child in flat) {
-                seen++;
-                NSURL *f = AACFontCandidate(child);
-                if (f) [files addObject:f];
-            }
-        }
-    };
-    NSError *e1 = nil;
-    NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-    [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&e1 byAccessor:^(NSURL *d) { scan(d); }];
-    [diag appendFormat:@"A:%lu/%lu ", (unsigned long)files.count, (unsigned long)seen];
-    if (!files.count) {
-        scan(u);
-        [diag appendFormat:@"B:%lu/%lu ", (unsigned long)files.count, (unsigned long)seen];
-    }
-    if (!files.count) {
-        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                         [NSString stringWithFormat:@"aacfontdir-%@", NSUUID.UUID.UUIDString]];
-        __block NSArray<NSURL *> *zf = nil;
-        NSError *e2 = nil;
-        NSFileCoordinator *co2 = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        [co2 coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingForUploading error:&e2 byAccessor:^(NSURL *z) {
-            if (AACIsZip(z.path)) zf = AACZipExtractFonts(z.path, tmp);
-        }];
-        if (zf.count) {
-            [files addObjectsFromArray:zf];
-            if (tmpOut) *tmpOut = tmp;
-        } else {
-            [fm removeItemAtPath:tmp error:nil];
-        }
-        [diag appendFormat:@"C:%lu ", (unsigned long)zf.count];
-        if (e1 || e2) [diag appendFormat:@"(err %ld/%ld)", (long)e1.code, (long)e2.code];
-    }
-    return files;
 }
 
 // Nhập tệp hoặc cả thư mục (quét mọi thư mục con).
 static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     BOOL sec = [u startAccessingSecurityScopedResource];
-    NSNumber *isDir = nil;
-    [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
-    BOOL isFolder = isDir.boolValue || u.hasDirectoryPath;
-    NSMutableString *diag = [NSMutableString stringWithFormat:@"%@ · %@ · scope %@ · ",
-                             u.lastPathComponent ?: @"?", isFolder ? @"thư mục" : @"tệp", sec ? @"OK" : @"NO"];
-    if (isFolder) {
-        NSString *tmp = nil;
-        NSArray<NSURL *> *files = AACFolderFonts(u, &tmp, diag);
-        for (NSURL *file in files) {
+    BOOL isDir = NO;
+    [NSFileManager.defaultManager fileExistsAtPath:u.path isDirectory:&isDir];
+    if (!isDir) {
+        NSNumber *n = nil;
+        if ([u getResourceValue:&n forKey:NSURLIsDirectoryKey error:nil]) isDir = n.boolValue;
+    }
+    if (isDir) {
+        NSMutableArray<NSURL *> *found = [NSMutableArray array];
+        void (^scan)(NSURL *) = ^(NSURL *dir) {
+            NSDirectoryEnumerator<NSURL *> *en = [NSFileManager.defaultManager enumeratorAtURL:dir
+                includingPropertiesForKeys:nil options:0
+                errorHandler:^BOOL(NSURL *url, NSError *err) { return YES; }];
+            for (NSURL *child in en) {
+                NSString *n = child.lastPathComponent;
+                if ([n hasPrefix:@"._"]) continue;
+                NSURL *file = child;
+                // Tệp iCloud chưa tải về có dạng ".Tên.ttf.icloud".
+                if ([n hasPrefix:@"."] && [n.pathExtension isEqualToString:@"icloud"] && n.length > 8) {
+                    NSString *real = [n.stringByDeletingPathExtension substringFromIndex:1];
+                    file = [child.URLByDeletingLastPathComponent URLByAppendingPathComponent:real];
+                }
+                if (AACFontExtOK(file.pathExtension)) [found addObject:file];
+            }
+        };
+        __block BOOL ran = NO;
+        NSFileCoordinator *co = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [co coordinateReadingItemAtURL:u options:0 error:NULL byAccessor:^(NSURL *dir) { ran = YES; scan(dir); }];
+        if (!ran) scan(u);
+        for (NSURL *f in found) {
             @autoreleasepool {
-                AACFontImportOne(file, good, bad);
+                if (AACFontImportFile(f)) (*good)++; else (*bad)++;
             }
         }
-        if (tmp) [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
     } else {
-        AACFontImportOne(u, good, bad);
+        if (AACFontImportFile(u)) (*good)++; else (*bad)++;
     }
-    gFontImportDiag = diag;
     if (sec) [u stopAccessingSecurityScopedResource];
 }
 
@@ -5665,14 +5483,23 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 @property (nonatomic, copy) NSString *family;
 @property (nonatomic, copy) NSArray<NSDictionary *> *faces;
 @property (nonatomic) BOOL installed;
+@property (nonatomic, copy) void (^onChange)(void);
 @end
 
 @implementation AACFontFamilyVC
+
+- (void)closeSheet {
+    void (^cb)(void) = self.onChange;
+    UIViewController *top = self.navigationController ?: self;
+    [top dismissViewControllerAnimated:YES completion:^{ if (cb) cb(); }];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.family;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeSheet)];
     for (NSDictionary *f in self.faces) {
         if (f[@"f"]) AACFontRegister([AACFontsDir() stringByAppendingPathComponent:f[@"f"]]);
     }
@@ -5716,7 +5543,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
             AACFontFamilyVC *me = weakSelf;
             if (!me) return;
             AACFontRemoveFamily(me.family, me.installed);
-            [me.navigationController popViewControllerAnimated:YES];
+            [me closeSheet];
         }]];
         [self presentViewController:ac animated:YES completion:nil];
         return;
@@ -5727,17 +5554,13 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     [d removeObjectForKey:kFontFileKey];
     [d setBool:YES forKey:kFontOnKey];
     [tv reloadData];
+    if (self.onChange) self.onChange();
     AACFontNotice(self);
 }
 
 @end
 
-// Khai báo riêng để không phụ thuộc phiên bản SDK (API có từ iOS 14).
-@protocol AACDocPickerInit <NSObject>
-- (instancetype)initForOpeningContentTypes:(NSArray *)contentTypes asCopy:(BOOL)asCopy;
-@end
-
-@interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate>
+@interface AACFontManagerVC : UITableViewController <UIDocumentPickerDelegate, UIFontPickerViewControllerDelegate>
 @property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSDictionary *> *> *families;
 @property (nonatomic, copy) NSArray<NSString *> *fileNames;
 @property (nonatomic, copy) NSArray<NSString *> *sysNames;
@@ -5760,7 +5583,6 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (gDocPickerUp && !self.navigationController.presentedViewController && !self.presentedViewController) gDocPickerUp = NO;
     self.navigationController.navigationBar.prefersLargeTitles = YES;
     [self reloadFonts];
 }
@@ -5777,9 +5599,10 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     [self.tableView reloadData];
 }
 
-// 0 = Từ Tệp, 1 = Đã cài, 2 = Thêm
+// 0 = Từ Tệp, 1 = Đã cài, 2 = Thêm, 3 = Trống
 - (NSArray<NSNumber *> *)kinds {
     NSMutableArray *k = [NSMutableArray array];
+    if (!self.fileNames.count && !self.sysNames.count) [k addObject:@3];
     if (self.fileNames.count) [k addObject:@0];
     if (self.sysNames.count) [k addObject:@1];
     [k addObject:@2];
@@ -5791,22 +5614,26 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     int kind = [[self kinds][(NSUInteger)s] intValue];
     if (kind == 0) return (NSInteger)self.fileNames.count;
     if (kind == 1) return (NSInteger)self.sysNames.count;
+    if (kind == 3) return 1;
     return 3;
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     int kind = [[self kinds][(NSUInteger)s] intValue];
+    if (kind == 3) return nil;
     return kind == 0 ? AACL(@"Từ Tệp") : (kind == 1 ? AACL(@"Đã cài") : AACL(@"Thêm"));
-}
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    int kind = [[self kinds][(NSUInteger)s] intValue];
-    return kind == 2 ? AACL(@"Thư mục: mở thư mục rồi bấm Mở. Không được thì dùng Chọn tệp phông: chọn nhiều tệp hoặc một tệp .zip.") : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     int kind = [[self kinds][(NSUInteger)ip.section] intValue];
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    if (kind == 3) {
+        c.textLabel.text = AACL(@"Bạn chưa thêm phông chữ nào.");
+        c.textLabel.textColor = UIColor.secondaryLabelColor;
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        return c;
+    }
     if (kind == 2) {
-        NSArray *titles = @[AACL(@"Chọn từ phông chữ đã cài…"), AACL(@"Chọn thư mục phông…"), AACL(@"Chọn tệp phông…")];
+        NSArray *titles = @[AACL(@"Chọn từ phông chữ đã cài…"), AACL(@"Thêm từ Tệp…"), AACL(@"Thêm từ Thư mục…")];
         c.textLabel.text = titles[(NSUInteger)ip.row];
         return c;
     }
@@ -5836,26 +5663,32 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (self.busy) return;
     int kind = [[self kinds][(NSUInteger)ip.section] intValue];
+    if (kind == 3) return;
     if (kind == 2) {
         if (ip.row == 0) [self pickInstalled];
-        else [self pickFolder:(ip.row == 1)];
+        else [self pickFolder:(ip.row == 2)];
         return;
     }
     AACFontFamilyVC *vc = [[AACFontFamilyVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
     vc.family = (kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row];
     vc.installed = (kind == 1);
     vc.faces = kind == 0 ? self.families[vc.family] : AACInstalledFaces(vc.family);
-    [self.navigationController pushViewController:vc animated:YES];
+    __weak AACFontManagerVC *ws = self;
+    vc.onChange = ^{ [ws reloadFonts]; };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
-    return !self.busy && [[self kinds][(NSUInteger)ip.section] intValue] != 2;
+    int k = [[self kinds][(NSUInteger)ip.section] intValue];
+    return !self.busy && k != 2 && k != 3;
 }
 
 - (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
     if (style != UITableViewCellEditingStyleDelete) return;
     int kind = [[self kinds][(NSUInteger)ip.section] intValue];
-    if (kind == 2) return;
+    if (kind == 2 || kind == 3) return;
     AACFontRemoveFamily((kind == 0 ? self.fileNames : self.sysNames)[(NSUInteger)ip.row], kind == 1);
     [self reloadFonts];
 }
@@ -5881,92 +5714,49 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)pickFolder:(BOOL)folder {
     UIDocumentPickerViewController *p = nil;
-    // iOS 14+: API mới với UTType (nạp UniformTypeIdentifiers lúc chạy nên app nào cũng dùng được).
-    // Chọn thư mục: CHỈ dùng "public.folder" (thêm loại khác làm nút "Mở" bị mờ).
-    // Chọn tệp: mọi định dạng phông (ttf, otf, ttc, otc, dfont, woff, woff2) và zip, chọn nhiều tệp.
-    SEL newInit = NSSelectorFromString(@"initForOpeningContentTypes:asCopy:");
-    if (AACUTTypeClass() && [UIDocumentPickerViewController instancesRespondToSelector:newInit]) {
-        NSMutableArray *types = [NSMutableArray array];
-        if (folder) {
-            id t = AACUTTypeID(@"public.folder");
-            if (t) [types addObject:t];
-        } else {
-            for (NSString *i in @[@"public.item", @"public.data", @"public.font", @"public.truetype-ttf-font",
-                                  @"public.opentype-font", @"public.truetype-collection-font", @"com.apple.font-suitcase",
-                                  @"org.w3.woff", @"org.w3.woff2", @"public.zip-archive"]) {
-                id t = AACUTTypeID(i);
-                if (t) [types addObject:t];
-            }
-            for (NSString *e in @[@"ttf", @"otf", @"ttc", @"otc", @"dfont", @"woff", @"woff2", @"zip"]) {
-                id t = AACUTTypeExt(e);
-                if (t) [types addObject:t];
-            }
-        }
-        if (types.count) {
-            id<AACDocPickerInit> a = (id<AACDocPickerInit>)[UIDocumentPickerViewController alloc];
-            p = (UIDocumentPickerViewController *)[a initForOpeningContentTypes:types asCopy:!folder];
-        }
+    if (@available(iOS 14.0, *)) {
+        // Thư mục: mở tại chỗ (asCopy NO). Tệp: nhận mọi loại, đuôi/chữ ký được kiểm khi nhập.
+        Class UT = NSClassFromString(@"UTType");
+        id (*send)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+        id t = UT ? send(UT, NSSelectorFromString(@"typeWithIdentifier:"), folder ? @"public.folder" : @"public.item") : nil;
+        if (t) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[t] asCopy:!folder];
     }
     if (!p) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        // iOS 13: "public.folder" ở chế độ Open để chọn thư mục; "public.item" để chọn mọi tệp.
         p = [[UIDocumentPickerViewController alloc]
             initWithDocumentTypes:folder ? @[@"public.folder"] : @[@"public.item"]
                            inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
 #pragma clang diagnostic pop
     }
     p.delegate = self;
-    // Thư mục: chọn đơn (vào thư mục rồi bấm "Mở"). Tệp: chọn nhiều cùng lúc.
+    // Chọn nhiều chỉ dùng cho tệp; với thư mục nó làm nút "Mở" không trả về gì.
     p.allowsMultipleSelection = !folder;
-    p.shouldShowFileExtensions = YES;
-    // Toàn màn hình, không lồng trong sheet của bảng cài đặt.
-    p.modalPresentationStyle = UIModalPresentationFullScreen;
-    p.presentationController.delegate = self;
-    // Tắt mọi hook giao diện của tweak trong lúc trình chọn đang mở.
-    gDocPickerUp = YES;
-    UIViewController *host = self.navigationController ?: self;
-    while (host.presentedViewController && !host.presentedViewController.isBeingDismissed) host = host.presentedViewController;
-    __weak UIDocumentPickerViewController *wp = p;
-    [host presentViewController:p animated:YES completion:^{ [AACFontManagerVC watchPicker:wp]; }];
+    [self presentViewController:p animated:YES completion:nil];
 }
-
-// Phòng trường hợp trình chọn đóng mà không gọi delegate: tự bật lại hook.
-+ (void)watchPicker:(__weak UIDocumentPickerViewController *)wp {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!gDocPickerUp) return;
-        UIDocumentPickerViewController *p = wp;
-        if (!p || !p.presentingViewController) { gDocPickerUp = NO; return; }
-        [AACFontManagerVC watchPicker:p];
-    });
-}
-
-- (void)presentationControllerDidDismiss:(UIPresentationController *)pc { gDocPickerUp = NO; }
-
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { gDocPickerUp = NO; }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    gDocPickerUp = NO;
     self.busy = YES;
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     [spin startAnimating];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:spin];
+    NSArray<NSURL *> *picked = [urls copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSUInteger good = 0, bad = 0;
-        for (NSURL *u in urls) AACFontImportURL(u, &good, &bad);
+        for (NSURL *u in picked) AACFontImportURL(u, &good, &bad);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             self.navigationItem.rightBarButtonItem = nil;
             [self reloadFonts];
+            // Nhập trọn vẹn thì danh sách tự cập nhật; chỉ báo khi có lỗi hoặc không nhập được gì.
+            if (good && !bad) return;
             NSString *msg = (good || bad)
                 ? [NSString stringWithFormat:@"%@: %lu\n%@: %lu", AACL(@"Tệp đã nhập"), (unsigned long)good, AACL(@"Tệp lỗi"), (unsigned long)bad]
                 : AACL(@"Không tìm thấy tệp phông chữ.");
-            if (!good && gFontImportDiag.length) msg = [msg stringByAppendingFormat:@"\n\n%@", gFontImportDiag];
-            if (!urls.count) msg = @"Trình chọn không trả về mục nào.";
             UIAlertController *ac = [UIAlertController alertControllerWithTitle:good ? AACL(@"Đã nhập") : AACL(@"Không nhập được")
                 message:msg preferredStyle:UIAlertControllerStyleAlert];
             [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đóng") style:UIAlertActionStyleCancel handler:nil]];
-            [self presentViewController:ac animated:YES completion:nil];
+            AACPresentLater(self, ac, 20);
         });
     });
 }
@@ -6008,7 +5798,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     [b addTarget:self action:@selector(openAuthor) forControlEvents:UIControlEventTouchUpInside];
     UILabel *c = [UILabel new];
-    c.text = @" ♡";
+    c.text = @" \u2661";
     c.font = [UIFont systemFontOfSize:13];
     c.textColor = UIColor.secondaryLabelColor;
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[a, b, c]];
@@ -6052,12 +5842,12 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { if (s == 5) return AACL(@"Dịch dylib ngoài"); return s == 4 ? nil : (s == 3 ? AACL(@"Phông chữ") : (s == 2 ? AACL(@"Hành vi") : (s == 1 ? AACL(@"Bàn phím") : AACL(@"Màu nhấn")))); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 5) return AACL(@"Tự dịch sang tiếng Việt (Google/Yandex/Bing). Chữ Latin chỉ dịch khi chọn dylib. Không dịch chữ dạng ảnh, SwiftUI/Metal. Tắt cần mở lại ứng dụng.");
+    if (s == 5) return AACL(@"Tự nhận diện và dịch sang tiếng Việt bằng Google, Yandex hoặc Bing; công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch lưu trên thiết bị và hiển thị ngay. Chữ Latin chỉ được dịch khi chọn dylib cụ thể. Không hỗ trợ chữ dạng ảnh hoặc SwiftUI/Metal. Tắt cần mở lại ứng dụng.");
     if (s == 3) return [NSString stringWithFormat:@"%@\n%@",
-        AACL(@"Phông riêng cho từng ứng dụng, áp dụng sau khi mở lại."),
-        AACL(@"Cỡ chữ: kéo thanh để chỉnh, áp dụng sau khi mở lại ứng dụng.")];
+        AACL(@"Phông lưu riêng cho từng ứng dụng, áp dụng sau khi mở lại."),
+        AACL(@"Cỡ chữ: kéo thanh để đổi, áp dụng sau khi đóng hẳn và mở lại ứng dụng.")];
     if (s == 2) return nil;
-    return s == 1 ? AACL(@"Nút mờ: chưa dùng được. B/I/U sáng khi chữ chọn có định dạng. TrollPad: phím tắt ở hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút ở góc phải dock.") : nil;
+    return s == 1 ? AACL(@"Nút mờ: chưa có thao tác. B/I/U sáng màu nhấn khi đoạn chọn có định dạng. TrollPad đưa phím tắt lên hàng gợi ý.\nChỉ bật Kayoko hoặc CopyLog; nút nằm ở góc phải dock.") : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -6097,19 +5887,19 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
         if (ip.row == 0) {
             kc.textLabel.text = AACL(@"Chạy nền (Keep-Alive)");
             if (HostDeclaresAudioRaw())
-                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng chạy khi ở nền hoặc khoá màn hình.");
+                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền hoặc khoá màn hình.");
             else if (gBgDeclare)
-                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng chạy nền (tự khai báo).");
+                kc.detailTextLabel.text = AACL(@"Giữ ứng dụng hoạt động khi chạy nền (khai báo tự động).");
             else
-                kc.detailTextLabel.text = AACL(@"Chưa khai báo nền âm thanh, hãy bật Khai báo chạy nền.");
+                kc.detailTextLabel.text = AACL(@"Chưa khai báo nền âm thanh — bật Khai báo chạy nền.");
         } else if (ip.row == 1) {
             kc.textLabel.text = AACL(@"Khai báo chạy nền");
             kc.detailTextLabel.text = HostDeclaresAudioRaw() ? AACL(@"Info.plist đã có sẵn chế độ nền.")
-                                                             : AACL(@"Tự thêm chế độ nền, không sửa Info.plist.");
+                                                             : AACL(@"Tự thêm chế độ nền, không cần sửa Info.plist.");
             key = kBgDeclareKey; act = @selector(bgDeclareChanged:);
         } else if (ip.row == 2) {
             kc.textLabel.text = AACL(@"Ẩn thanh trạng thái");
-            kc.detailTextLabel.text = AACL(@"Ẩn giờ, pin, sóng.");
+            kc.detailTextLabel.text = AACL(@"Ẩn giờ, pin, sóng ở đầu màn hình.");
             key = kHideSBKey; act = @selector(hideSBChanged:);
         } else {
             kc.textLabel.text = AACL(@"Ẩn thanh Home");
@@ -6313,7 +6103,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     if (row == 0) {
         c.textLabel.text = AACL(@"Dịch dylib ngoài");
-        c.detailTextLabel.text = AACL(@"Dịch chữ ngoại ngữ của dylib khác.");
+        c.detailTextLabel.text = AACL(@"Dịch chữ ngoại ngữ do dylib khác hiển thị trong ứng dụng.");
         c.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *sw = [UISwitch new];
         sw.on = [d boolForKey:kExtOnKey];
@@ -6334,7 +6124,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     } else if (row == 4) {
         c.textLabel.text = AACL(@"Nhập bản dịch (.json / .strings)…");
         c.textLabel.textColor = self.view.tintColor;
-        c.detailTextLabel.text = AACL(@"Dùng bản dịch riêng thay bản dịch tự động");
+        c.detailTextLabel.text = AACL(@"Dùng bản dịch riêng thay cho bản dịch tự động");
     } else if (row == 5) {
         c.textLabel.text = AACL(@"Xuất file dịch");
         c.textLabel.textColor = self.view.tintColor;
@@ -6354,9 +6144,9 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     } else if (row == 3) {
         NSUInteger n = AACExtPretranslate();
         NSString *msg;
-        if (!gExtDylibs.count) msg = AACL(@"“Tất cả chữ ngoại ngữ” dịch chuỗi khi hiện ra. Chọn dylib cụ thể để dịch trước.");
-        else if (n == 0) msg = AACL(@"Không thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.");
-        else msg = [NSString stringWithFormat:AACL(@"Đang dịch %lu chuỗi ở nền, chữ tự cập nhật khi xong."), (unsigned long)n];
+        if (!gExtDylibs.count) msg = AACL(@"Ở chế độ “Tất cả chữ ngoại ngữ”, chuỗi được dịch khi hiện trên màn hình. Chọn dylib cụ thể để dịch trước.");
+        else if (n == 0) msg = AACL(@"Không tìm thấy chuỗi ngoại ngữ trong dylib đã chọn. Kiểm tra dylib đã được tiêm hoặc chọn “Tất cả chữ ngoại ngữ”.");
+        else msg = [NSString stringWithFormat:AACL(@"Đang dịch %lu chuỗi ở nền, văn bản sẽ tự cập nhật khi xong."), (unsigned long)n];
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Dịch trước toàn bộ chuỗi") message:msg preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
@@ -6373,7 +6163,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
     NSDictionary *d = AACExtExportDict();
     if (!d.count) {
         UIAlertController *no = [UIAlertController alertControllerWithTitle:AACL(@"Xuất file dịch")
-            message:AACL(@"Chưa có bản dịch. Chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.")
+            message:AACL(@"Chưa có bản dịch để xuất. Hãy chạy “Dịch trước toàn bộ chuỗi” hoặc dùng ứng dụng một lúc.")
             preferredStyle:UIAlertControllerStyleAlert];
         [no addAction:[UIAlertAction actionWithTitle:AACL(@"Đã hiểu") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:no animated:YES completion:nil];
@@ -6424,7 +6214,7 @@ static void AACFontImportURL(NSURL *u, NSUInteger *good, NSUInteger *bad) {
 
 - (void)extPickEngine {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Công cụ dịch")
-        message:AACL(@"Công cụ lỗi sẽ tự đổi sang công cụ khác. Xoá bộ nhớ dịch để dịch lại.")
+        message:AACL(@"Công cụ lỗi sẽ tự chuyển sang công cụ khác. Bản dịch đã lưu được giữ nguyên; xoá bộ nhớ dịch để dịch lại bằng công cụ mới.")
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) ws = self;
     for (NSInteger i = 0; i < 3; i++) {
@@ -6798,7 +6588,7 @@ static void Setup(UIWindow *w) {
 - (void)becomeKeyWindow { %orig; Setup(self); }
 - (void)setRootViewController:(UIViewController *)vc { %orig; Setup(self); }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     BOOL d = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
@@ -6813,7 +6603,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIView
 - (UIColor *)tintColor {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     if (!gMaster || !gOn[AACIcon] || !gColor[AACIcon]) return %orig;
     if (gDark && BigImageView(self)) {
@@ -6825,7 +6615,7 @@ static void Setup(UIWindow *w) {
     return gColor[AACIcon];
 }
 - (void)setTintColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) {
         objc_setAssociatedObject(self, kOrigTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -6837,7 +6627,7 @@ static void Setup(UIWindow *w) {
     %orig;
 }
 - (void)setBackgroundColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     if (!OnMain()) { UIColor *m = ColorRemap(c, AACFill, NULL); %orig(m ?: c); return; }
@@ -6852,7 +6642,7 @@ static void Setup(UIWindow *w) {
 
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     int cls = 0;
@@ -6863,7 +6653,7 @@ static void Setup(UIWindow *w) {
     if (gOn[AACFill] && IsFillCandidateCG(c)) ScheduleCheck(self, NO);
 }
 - (void)setBorderColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = gMaster ? LayerRemap(c, AACFill, NULL) : NULL;
     if (n) { %orig(n); return; }
@@ -6871,7 +6661,7 @@ static void Setup(UIWindow *w) {
     if (gMaster && gOn[AACFill] && IsBlackCG(c)) ScheduleCheck(self, NO);
 }
 - (void)setContentsMultiplyColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = NULL;
     BOOL inkSwap = NO;
@@ -6892,31 +6682,31 @@ static void Setup(UIWindow *w) {
     if (inkSwap) MarkInk(self);
 }
 - (void)setShadowOpacity:(float)v {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (v > 0 && ShadowEligible(self)) { %orig(0); return; }
     %orig;
 }
 - (void)setShadowColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)setShadowRadius:(CGFloat)r {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)setShadowOffset:(CGSize)o {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.shadowOpacity > 0 && ShadowEligible(self)) self.shadowOpacity = 0;
 }
 - (void)layoutSublayers {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (!gMaster || !OnMain()) return;
@@ -6931,7 +6721,7 @@ static void Setup(UIWindow *w) {
 
 %hook CAGradientLayer
 - (void)setColors:(NSArray *)colors {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     LargeAccentFix(self);
@@ -6940,7 +6730,7 @@ static void Setup(UIWindow *w) {
 
 %hook CATextLayer
 - (void)setForegroundColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     CGColorRef n = (gMaster && c) ? LayerRemap(c, AACIcon, NULL) : NULL;
     if (!n && gMaster && gOn[AACIcon] && c && OnMain() && IsKeyboardLayer(self)) n = KbTextColor(c, self.string, self);
@@ -6950,7 +6740,7 @@ static void Setup(UIWindow *w) {
 
 %hook CAShapeLayer
 - (void)setFillColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     CGColorRef n = LayerRemap(c, AACIcon, NULL);
@@ -6960,7 +6750,7 @@ static void Setup(UIWindow *w) {
     if (!gInTry && (gOn[AACFill] || gOn[AACIcon]) && (IsBlackCG(c) || (gOn[AACIcon] && IsInkCG(c)))) ScheduleCheck(self, YES);
 }
 - (void)setStrokeColor:(CGColorRef)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (!gMaster || !c) { %orig; return; }
     CGColorRef n = LayerRemap(c, AACIcon, NULL);
@@ -6973,13 +6763,13 @@ static void Setup(UIWindow *w) {
 
 %hook UISegmentedControl
 - (void)setSelectedSegmentTintColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = (gMaster && gOn[AACFill] && c && OnMain() && IsBlackColor(c)) ? gColor[AACFill] : nil;
     %orig(n ?: c);
 }
 - (void)didMoveToWindow {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (gMaster && gOn[AACFill] && OnMain()) {
@@ -6991,32 +6781,32 @@ static void Setup(UIWindow *w) {
 
 %hook UILabel
 - (void)setTextColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = gMaster ? ColorRemap(c, AACText, NULL) : nil;
     %orig(n ?: c);
     if (self.window) KbLabelFix(self);
 }
 - (void)setText:(NSString *)t {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbLabelFix(self);
 }
 - (void)setAttributedText:(NSAttributedString *)t {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbLabelFix(self);
 }
 - (void)didMoveToWindow {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) { FixLabelBG(self); TabLabelFix(self); KbLabelFix(self); AACExtFixLabel(self); }
 }
 - (void)layoutSubviews {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     FixLabelBG(self);
@@ -7028,7 +6818,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIButton
 - (void)didMoveToWindow {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window && gMaster && gOn[AACIcon] && OnMain() && ViewInKeyboard(self)) {
@@ -7037,13 +6827,13 @@ static void Setup(UIWindow *w) {
     }
 }
 - (void)setTitleColor:(UIColor *)c forState:(UIControlState)st {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     UIColor *n = gMaster ? ColorRemap(c, AACText, NULL) : nil;
     %orig(n ?: c, st);
 }
 - (void)setImage:(UIImage *)img forState:(UIControlState)st {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig(IconFix(img), st);
 }
@@ -7051,7 +6841,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIBarButtonItem
 - (void)setImage:(UIImage *)img {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig(IconFix(img));
 }
@@ -7059,19 +6849,19 @@ static void Setup(UIWindow *w) {
 
 %hook UIImageView
 - (void)layoutSubviews {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     BigInkFix(self);
 }
 - (void)didMoveToWindow {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     if (self.window) KbImageFix(self);
 }
 - (void)setImage:(UIImage *)img {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (OnMain() && !objc_getAssociatedObject(self.layer, kImgView))
         objc_setAssociatedObject(self.layer, kImgView, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7090,7 +6880,7 @@ static void Setup(UIWindow *w) {
 
 %hook UIImage
 - (UIImage *)imageWithTintColor:(UIColor *)c renderingMode:(UIImageRenderingMode)m {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     UIColor *n = IconTintFix(c);
     UIImage *o = %orig(n, m);
@@ -7101,7 +6891,7 @@ static void Setup(UIWindow *w) {
     return o;
 }
 - (UIImage *)imageWithTintColor:(UIColor *)c {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     UIColor *n = IconTintFix(c);
     UIImage *o = %orig(n);
@@ -7119,7 +6909,7 @@ static void Setup(UIWindow *w) {
 - (void)setSelectedItem:(UITabBarItem *)item { %orig; TabBarFixLater(self); }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev { %orig; TabBarFixLater(self); }
 - (void)setUnselectedItemTintColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) ? gColor[AACIcon] : c);
 }
@@ -7127,12 +6917,12 @@ static void Setup(UIWindow *w) {
 
 %hook UITabBarItemStateAppearance
 - (void)setIconColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACIcon] && c && OnMain() && IsInkColor(c)) ? gColor[AACIcon] : c);
 }
 - (void)setTitleTextAttributes:(NSDictionary<NSAttributedStringKey, id> *)attrs {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && gColor[AACIcon] && OnMain()) {
         NSMutableDictionary *m = attrs ? [attrs mutableCopy] : [NSMutableDictionary new];
@@ -7145,12 +6935,12 @@ static void Setup(UIWindow *w) {
 
 %hook UIImageSymbolConfiguration
 + (UIImageSymbolConfiguration *)configurationWithHierarchicalColor:(UIColor *)c {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     return %orig(IconTintFix(c));
 }
 + (UIImageSymbolConfiguration *)configurationWithPaletteColors:(NSArray<UIColor *> *)colors {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     NSMutableArray *m = [NSMutableArray arrayWithCapacity:colors.count];
     for (UIColor *c in colors) [m addObject:(c ? IconTintFix(c) : c) ?: (id)NSNull.null];
@@ -7170,18 +6960,18 @@ static void Setup(UIWindow *w) {
 %hook UISwitch
 - (void)layoutSubviews { %orig; TagControl(self); }
 - (void)setOnTintColor:(UIColor *)c {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig((gMaster && gOn[AACFill]) ? gColor[AACFill] : c);
 }
 - (UIColor *)onTintColor {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACFill]) return gColor[AACFill];
     return %orig;
 }
 - (void)didMoveToWindow {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     %orig;
     TagControl(self);
@@ -7191,30 +6981,30 @@ static void Setup(UIWindow *w) {
 
 %hook UIColor
 + (UIColor *)colorWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     return RemapRGBA(r, g, b, a) ?: %orig;
 }
 + (UIColor *)colorWithDisplayP3Red:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     return RemapRGBA(r, g, b, a) ?: %orig;
 }
 - (UIColor *)initWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     CGFloat nr = r, ng = g, nb = b, na = a;
     if (RemapComps(&nr, &ng, &nb, &na)) return %orig(nr, ng, nb, na);
     return %orig;
 }
 + (UIColor *)systemBlueColor {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACIcon] && gColor[AACIcon]) return gColor[AACIcon];
     return %orig;
 }
 + (UIColor *)linkColor {
-    if (AAC_SKIP) return %orig;
+    if (gDepth > AAC_MAXDEPTH) return %orig;
     AAC_DEPTH_SCOPE;
     if (gMaster && gOn[AACText] && gColor[AACText]) return gColor[AACText];
     return %orig;
@@ -7376,7 +7166,7 @@ static void AACInstallCTFontHooks(void) {
 %group AACContents
 %hook CALayer
 - (void)setContents:(id)contents {
-    if (AAC_SKIP) { %orig; return; }
+    if (gDepth > AAC_MAXDEPTH) { %orig; return; }
     AAC_DEPTH_SCOPE;
     if (gInContents) { %orig; return; }
     if (objc_getAssociatedObject(self, kContentsSrc)) objc_setAssociatedObject(self, kContentsSrc, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -8285,7 +8075,6 @@ static UIButton *KbTopButtonAt(UITouch *t) {
 }
 
 static void new_winSend(id self, SEL _cmd, UIEvent *event) {
-    if (gDocPickerUp) { if (orig_winSend) orig_winSend(self, _cmd, event); return; }
     @try {
         if (event.type == UIEventTypeTouches || event.type == UIEventTypePresses) gLastTouch = CFAbsoluteTimeGetCurrent();
         if (event.type == UIEventTypeTouches) ClipOutsideTouch((UIWindow *)self, event);
@@ -9159,13 +8948,13 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     self.rows = [self filteredRows:fav];
     [self.table reloadData];
     self.empty.hidden = self.rows.count > 0;
-    self.empty.text = fav ? AACL(@"Chưa có mục yêu thích\nVuốt trái một mục ở Lịch sử để thêm")
+    self.empty.text = fav ? AACL(@"Chưa có mục yêu thích\nVuốt sang trái một mục trong Lịch sử để thêm")
                           : AACL(@"Chưa có nội dung nào được sao chép");
 }
 
 - (void)onTrash {
     BOOL fav = self.seg.selectedSegmentIndex == 1;
-    [self showMenu:(fav ? AACL(@"Xoá tất cả mục yêu thích?") : AACL(@"Xoá lịch sử? Mục yêu thích vẫn được giữ."))
+    [self showMenu:(fav ? AACL(@"Xoá tất cả mục yêu thích?") : AACL(@"Xoá lịch sử bảng tạm? Mục yêu thích được giữ lại."))
            actions:@[ @{ @"t": (fav ? AACL(@"Xoá mục yêu thích") : AACL(@"Xoá lịch sử")), @"d": @YES, @"b": [^{ ClipClear(fav ? 2 : 0); } copy] } ]];
 }
 
@@ -9392,7 +9181,7 @@ static void ClipUse(NSMutableDictionary *it, BOOL paste) {
     [self refreshGlyphs];
     [self.collection reloadData];
     self.empty.hidden = self.rows.count > 0;
-    self.empty.text = self.favMode ? AACL(@"Chưa có mục yêu thích\nGiữ một thẻ, chọn Yêu thích để thêm")
+    self.empty.text = self.favMode ? AACL(@"Chưa có mục yêu thích\nGiữ một thẻ rồi chọn Yêu thích để thêm")
                                    : AACL(@"Chưa có nội dung nào được sao chép");
 }
 
@@ -10364,13 +10153,13 @@ static void IPATweaksIMTrackState(NSString *name) {
 }
 
 static NSInteger IPATweaksIMHook_applicationState(id self, SEL _cmd) {
-    if (gIMEnabled && !gDocPickerUp) return UIApplicationStateActive;
+    if (gIMEnabled) return UIApplicationStateActive;
     return gIMOrigAppState ? ((NSInteger (*)(id, SEL))gIMOrigAppState)(self, _cmd) : UIApplicationStateActive;
 }
 
 static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, id obj, NSDictionary *ui) {
     IPATweaksIMTrackState(name);
-    if (gIMEnabled && !gDocPickerUp && IPATweaksIMIsSuppressedName(name)) {
+    if (gIMEnabled && IPATweaksIMIsSuppressedName(name)) {
         gIMSuppressed++;
     } else if (gIMOrigPostName) {
         ((void (*)(id, SEL, id, id, id))gIMOrigPostName)(self, _cmd, name, obj, ui);
@@ -10379,7 +10168,7 @@ static void IPATweaksIMHook_postNameObjUser(id self, SEL _cmd, NSString *name, i
 
 static void IPATweaksIMHook_postNotification(id self, SEL _cmd, NSNotification *n) {
     if (n) IPATweaksIMTrackState(n.name);
-    if (gIMEnabled && !gDocPickerUp && n && IPATweaksIMIsSuppressedName(n.name)) {
+    if (gIMEnabled && n && IPATweaksIMIsSuppressedName(n.name)) {
         gIMSuppressed++;
     } else if (gIMOrigPost) {
         ((void (*)(id, SEL, id))gIMOrigPost)(self, _cmd, n);
@@ -10408,7 +10197,7 @@ static void IPATweaksIMHook_setDelegate(id self, SEL _cmd, id delegate) {
 }
 
 static void IPATweaksIMHook_delegateEvent(id self, SEL _cmd, id arg) {
-    if (gIMEnabled && !gDocPickerUp) { gIMSuppressed++; return; }
+    if (gIMEnabled) { gIMSuppressed++; return; }
     Class cls = object_getClass(self);
     for (NSUInteger i = 0; i < gIMHookCount; i++) {
         if (gIMHooks[i].sel == _cmd && (gIMHooks[i].cls == cls || [self isKindOfClass:gIMHooks[i].cls])) {
@@ -10725,7 +10514,7 @@ static void NotifyPrevCrash(int attempt) {
     [ud setObject:t forKey:@"AccentColorAll_CrashNotified"];
     UIPasteboard.generalPasteboard.string = t;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:AACL(@"Lần chạy trước bị crash")
-        message:AACL(@"Đã chép nhật ký lỗi, hãy gửi cho tác giả. Xem lại ở Cài đặt → Lỗi crash lần trước.")
+        message:AACL(@"Nhật ký lỗi đã được sao chép. Hãy gửi cho tác giả để khắc phục. Xem lại tại Cài đặt → Lỗi crash lần trước.")
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [top presentViewController:ac animated:YES completion:nil];
